@@ -1,0 +1,6 @@
+{
+  "name": "SelfGuard",
+  "description": "Strict self-guard focus lock with app blocking, Shorts/Reels filter, website and IP shield, anti-tamper protection, and warning lockdown.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
