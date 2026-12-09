@@ -22,6 +22,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: amarguard-release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build-android:
     name: Build Android APK
@@ -170,6 +174,7 @@ jobs:
 
   build-desktop:
     name: Build Desktop (${{ matrix.platform }})
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -178,12 +183,6 @@ jobs:
             os: windows-latest
             build_cmd: npm run build:win
             artifact_glob: desktop-app/dist/*.exe
-          - platform: macos
-            os: macos-latest
-            build_cmd: npm run build:mac
-            artifact_glob: |
-              desktop-app/dist/*.dmg
-              desktop-app/dist/*.zip
           - platform: linux
             os: ubuntu-latest
             build_cmd: npm run build:linux
@@ -246,17 +245,97 @@ jobs:
           path: ${{ matrix.artifact_glob }}
           if-no-files-found: error
 
+  build-macos:
+    name: Build Desktop (macos)
+    runs-on: macos-14
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install desktop dependencies
+        working-directory: desktop-app
+        run: npm install
+
+      - name: Apply custom Firebase config overrides (optional)
+        working-directory: desktop-app
+        env:
+          AMARGUARD_FIREBASE_PROJECT_ID: ${{ secrets.AMARGUARD_FIREBASE_PROJECT_ID }}
+          AMARGUARD_FIRESTORE_DATABASE_ID: ${{ secrets.AMARGUARD_FIRESTORE_DATABASE_ID }}
+          AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
+          AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "config.json";
+            const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (process.env.AMARGUARD_FIREBASE_PROJECT_ID && process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim()) cfg.projectId = process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim();
+            if (process.env.AMARGUARD_FIRESTORE_DATABASE_ID && process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim()) cfg.databaseId = process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim();
+            if (process.env.AMARGUARD_FIREBASE_WEB_API_KEY && process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim()) cfg.apiKey = process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim();
+            if (process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID && process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim()) cfg.oauthClientId = process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim();
+            fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+          '
+
+      - name: Syntax check desktop app
+        working-directory: desktop-app
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('config.json','utf8'))"
+          node --check main.js
+          node --check preload.js
+          node --check renderer/app.js
+
+      - name: Build macOS package
+        working-directory: desktop-app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run build:mac
+
+      - name: Upload macOS installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amarguard-desktop-macos
+          path: |
+            desktop-app/dist/*.dmg
+            desktop-app/dist/*.zip
+          if-no-files-found: error
+
   publish-release:
     name: Publish Multi-Platform GitHub Release
     runs-on: ubuntu-latest
     needs: [build-android, build-chrome-extension, build-desktop]
+    outputs:
+      tag_name: ${{ steps.tag.outputs.name }}
 
     steps:
-      - name: Download all platform build artifacts
+      - name: Download Android APK artifact
         uses: actions/download-artifact@v4
         with:
+          name: amarguard-android
           path: release-assets
-          merge-multiple: true
+
+      - name: Download Chrome Extension artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: amarguard-chrome-extension
+          path: release-assets
+
+      - name: Download Windows installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: amarguard-desktop-windows
+          path: release-assets
+
+      - name: Download Linux installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: amarguard-desktop-linux
+          path: release-assets
 
       - name: List release assets
         run: ls -lh release-assets
@@ -290,6 +369,29 @@ jobs:
             - **Linux (x64)**: `AmarGuard-Linux-*-x64.AppImage` and `.deb`
           files: release-assets/*
           make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-macos-release:
+    name: Attach macOS Installers to Release
+    runs-on: ubuntu-latest
+    needs: [publish-release, build-macos]
+
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: amarguard-desktop-macos
+          path: macos-assets
+
+      - name: List macOS assets
+        run: ls -lh macos-assets
+
+      - name: Upload macOS installers to existing release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.publish-release.outputs.tag_name }}
+          files: macos-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
