@@ -101,15 +101,21 @@ fun StatsScreen(
     modifier: Modifier = Modifier
 ) {
     val usageGranted = uiState.permissions.usageAccessGranted
-    val streakDays = GuardDecisionEngine.computeStreakDays(uiState.settings.streakStartMs, uiState.nowMs)
-    val streakFormatted = GuardDecisionEngine.formatStreakDuration(uiState.settings.streakStartMs, uiState.nowMs)
+    val minuteBucket = uiState.nowMs / 60_000L
+    val bucketNowMs = minuteBucket * 60_000L
+    val streakDays = remember(uiState.settings.streakStartMs, minuteBucket) {
+        GuardDecisionEngine.computeStreakDays(uiState.settings.streakStartMs, bucketNowMs)
+    }
+    val streakFormatted = remember(uiState.settings.streakStartMs, minuteBucket) {
+        GuardDecisionEngine.formatStreakDuration(uiState.settings.streakStartMs, bucketNowMs)
+    }
     val bestDays = maxOf(uiState.settings.bestStreakDays, streakDays)
 
-    val daySummaries = remember(uiState.dailyUsageSummaries, uiState.events, uiState.nowMs) {
+    val daySummaries = remember(uiState.dailyUsageSummaries, uiState.events, minuteBucket) {
         if (uiState.dailyUsageSummaries.isNotEmpty()) {
             uiState.dailyUsageSummaries
         } else {
-            UsageAnalyticsHelper.buildDayBuckets(uiState.nowMs, days = 14).map { b ->
+            UsageAnalyticsHelper.buildDayBuckets(bucketNowMs, days = 14).map { b ->
                 val dayBlocks = uiState.events.count { evt ->
                     evt.timestampMs in b.startMs until b.endMs &&
                         evt.eventType != GuardEventType.URGE_SHIELD_ACTIVATED &&
@@ -252,9 +258,9 @@ fun StatsScreen(
         usageGranted,
         aggregatedAppUsages,
         filteredEvents,
-        uiState.lockedAppMap,
+        uiState.lockedApps,
         uiState.settings,
-        uiState.nowMs
+        minuteBucket
     ) {
         UsageAnalyticsHelper.buildRecommendations(
             usageAccessGranted = usageGranted,
@@ -262,7 +268,7 @@ fun StatsScreen(
             events = filteredEvents,
             lockedApps = uiState.lockedAppMap,
             settings = uiState.settings,
-            nowMs = uiState.nowMs
+            nowMs = bucketNowMs
         )
     }
 

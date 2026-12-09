@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +84,7 @@ class GuardRepository(
             }
         }
         scope.launch {
+            var lastWidgetSyncMs = 0L
             combine(
                 preferences.settingsFlow,
                 lockedAppDao.observeAll(),
@@ -95,10 +97,16 @@ class GuardRepository(
                     webRules = rules,
                     pendingChanges = pending
                 )
-            }.collect { snap ->
-                _snapshot.value = snap
-                GuardWidgetUpdater.updateAllWidgets(context)
             }
+                .distinctUntilChanged()
+                .collect { snap ->
+                    _snapshot.value = snap
+                    val now = System.currentTimeMillis()
+                    if (now - lastWidgetSyncMs >= 1_500L) {
+                        lastWidgetSyncMs = now
+                        GuardWidgetUpdater.updateAllWidgets(context)
+                    }
+                }
         }
     }
 

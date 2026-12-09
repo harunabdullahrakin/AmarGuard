@@ -15,83 +15,182 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class GuardAccessibilityService : AccessibilityService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private data class EventPayload(
+        val packageName: String?,
+        val texts: List<String>,
+        val viewIds: List<String>,
+        val eventType: Int
+    )
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val inspectionChannel = Channel<EventPayload?>(capacity = Channel.CONFLATED)
+    private var workerJob: Job? = null
     private var watchdogJob: Job? = null
+
+    @Volatile
     private var lastServiceCheckMs = 0L
+
+    @Volatile
+    private var lastContentEventMs = 0L
+
+    @Volatile
+    private var lastContentEventPkg: String? = null
+
+    @Volatile
+    private var lastInspectionCompletedMs = 0L
+
+    @Volatile
+    private var cachedBatteryIgnored = false
+
+    @Volatile
+    private var lastBatteryCheckMs = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         GuardForegroundService.ensureRunning(this)
+        startInspectionWorker()
         startActiveWindowWatchdog()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val evt = event ?: return
-        inspectAndEnforce(evt)
+        val evtPkg = evt.packageName?.toString()?.takeIf { it.isNotBlank() }
+
+        // Fast-path: never scrape or block AmarGuard's own UI on the main thread
+        if (evtPkg == packageName) return
+
+        val evtType = evt.eventType
+        val now = System.currentTimeMillis()
+        // Throttle rapid TYPE_WINDOW_CONTENT_CHANGED events (e.g. scrolling at 60-120fps)
+        if (evtType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (evtPkg == lastContentEventPkg && (now - lastContentEventMs) < 250L) {
+                return
+            }
+            lastContentEventPkg = evtPkg
+            lastContentEventMs = now
+        }
+
+        // Snapshot lightweight event strings immediately on callback thread (AccessibilityEvent is recycled after return)
+        val texts = ArrayList<String>(4)
+        evt.text.forEach { cs ->
+            cs?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
+        }
+        evt.contentDescription?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
+
+        val viewIds = ArrayList<String>(2)
+        evt.className?.toString()?.takeIf { it.isNotBlank() }?.let { viewIds.add(it) }
+
+        inspectionChannel.trySend(EventPayload(evtPkg, texts, viewIds, evtType))
+    }
+
+    private fun startInspectionWorker() {
+        workerJob?.cancel()
+        workerJob = serviceScope.launch {
+            for (payload in inspectionChannel) {
+                runCatching {
+                    inspectAndEnforce(payload)
+                }
+                lastInspectionCompletedMs = System.currentTimeMillis()
+            }
+        }
     }
 
     private fun startActiveWindowWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
             while (isActive) {
-                delay(500L)
+                delay(1500L)
                 val pm = getSystemService(PowerManager::class.java)
                 if (pm != null && !pm.isInteractive) continue
 
+                val now = System.currentTimeMillis()
+                // Skip watchdog poll if an accessibility event was already inspected very recently
+                if ((now - lastInspectionCompletedMs) < 1100L) continue
+
                 val app = SelfGuardApplication.instance
                 val snapshot = app.repository.snapshot.value
-                val now = System.currentTimeMillis()
-                val hasActiveRules = snapshot.settings.shieldEnabled ||
-                    snapshot.settings.lockdownUntilMs > now ||
-                    snapshot.pendingChanges.isNotEmpty() ||
-                    GuardDecisionEngine.isCalmModeActive(snapshot.settings, now) ||
-                    GuardDecisionEngine.isMasterLockActive(snapshot.settings, now) ||
-                    GuardDecisionEngine.isWithinFocusSchedule(
-                        snapshot.settings,
-                        GuardDecisionEngine.currentMinuteOfDay(now)
-                    ) ||
-                    snapshot.lockedApps.values.any { GuardDecisionEngine.isAppActivelyLocked(it, now) }
+                if (!hasAnyActiveRules(snapshot, now)) continue
 
-                if (hasActiveRules) {
-                    inspectAndEnforce(event = null, snapshotOverride = snapshot)
-                }
+                // Skip polling when AmarGuard itself is in foreground
+                val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                if (activePkg == packageName) continue
+
+                inspectionChannel.trySend(null)
             }
         }
     }
 
+    private fun hasAnyActiveRules(snapshot: GuardRuntimeSnapshot, now: Long): Boolean {
+        return snapshot.settings.shieldEnabled ||
+            snapshot.settings.lockdownUntilMs > now ||
+            snapshot.pendingChanges.isNotEmpty() ||
+            GuardDecisionEngine.isCalmModeActive(snapshot.settings, now) ||
+            GuardDecisionEngine.isMasterLockActive(snapshot.settings, now) ||
+            GuardDecisionEngine.isWithinFocusSchedule(
+                snapshot.settings,
+                GuardDecisionEngine.currentMinuteOfDay(now)
+            ) ||
+            snapshot.lockedApps.values.any { GuardDecisionEngine.isAppActivelyLocked(it, now) }
+    }
+
+    private fun needsNodeTreeInspection(pkg: String, snapshot: GuardRuntimeSnapshot): Boolean {
+        if (pkg == packageName) return false
+        val s = snapshot.settings
+        if (s.antiSettingsView && pkg in GuardDecisionEngine.SETTINGS_PACKAGES) return true
+        if (s.antiPowerRestart && (pkg in GuardDecisionEngine.POWER_MENU_PACKAGES || pkg.contains("globalactions", ignoreCase = true))) return true
+        if (pkg in GuardDecisionEngine.BROWSER_PACKAGES && snapshot.webRules.any { it.isEnabled }) return true
+        if (s.blockYoutubeShorts && pkg in GuardDecisionEngine.YOUTUBE_PACKAGES) return true
+        if (s.blockFacebookReels && pkg in GuardDecisionEngine.FACEBOOK_PACKAGES) return true
+        if (s.blockInstagramReels && pkg in GuardDecisionEngine.INSTAGRAM_PACKAGES) return true
+        if (s.blockSnapchatSpotlight && pkg in GuardDecisionEngine.SNAPCHAT_PACKAGES) return true
+        return false
+    }
+
+    private fun isBatteryGrantFlowAllowed(now: Long): Boolean {
+        if ((now - lastBatteryCheckMs) > 10_000L) {
+            cachedBatteryIgnored = GuardPermissionHelper.isBatteryOptimizationIgnored(this)
+            lastBatteryCheckMs = now
+        }
+        return !cachedBatteryIgnored
+    }
+
     private fun inspectAndEnforce(
-        event: AccessibilityEvent?,
+        payload: EventPayload?,
         snapshotOverride: GuardRuntimeSnapshot? = null
     ) {
         val app = SelfGuardApplication.instance
         val snapshot = snapshotOverride ?: app.repository.snapshot.value
         val now = System.currentTimeMillis()
 
-        if (now - lastServiceCheckMs > 15_000L) {
+        if (now - lastServiceCheckMs > 30_000L) {
             lastServiceCheckMs = now
             GuardForegroundService.ensureRunning(this)
         }
 
         if (snapshot.settings.lockdownUntilMs in 1..now) {
-            serviceScope.launch { app.repository.clearExpiredLockdownIfNeeded() }
+            serviceScope.launch(Dispatchers.IO) { app.repository.clearExpiredLockdownIfNeeded() }
             app.overlayManager.forceClearAll()
         }
 
         if (snapshot.settings.calmModeActive && snapshot.settings.calmModeUntilMs in 1..now) {
-            serviceScope.launch { app.repository.clearExpiredCalmModeIfNeeded() }
+            serviceScope.launch(Dispatchers.IO) { app.repository.clearExpiredCalmModeIfNeeded() }
         }
 
-        val candidates = collectWindowCandidates(event)
+        if (!hasAnyActiveRules(snapshot, now)) return
+
+        val candidates = collectWindowCandidates(payload, snapshot)
         if (candidates.isEmpty()) return
 
-        val allowBatteryGrant = !GuardPermissionHelper.isBatteryOptimizationIgnored(this)
+        val allowBatteryGrant = isBatteryGrantFlowAllowed(now)
         for ((pkg, texts, viewIds) in candidates) {
+            if (pkg == packageName) continue
             val decision = GuardDecisionEngine.evaluateWindowState(
                 foregroundPackage = pkg,
                 selfPackageName = packageName,
@@ -237,7 +336,7 @@ class GuardAccessibilityService : AccessibilityService() {
         packageName: String
     ) {
         val app = SelfGuardApplication.instance
-        serviceScope.launch {
+        serviceScope.launch(Dispatchers.IO) {
             val triggered = app.repository.recordInfractionAndCheckLockdown(
                 eventType = eventType,
                 title = title,
@@ -270,33 +369,55 @@ class GuardAccessibilityService : AccessibilityService() {
         val viewIds: List<String>
     )
 
-    private fun collectWindowCandidates(event: AccessibilityEvent?): List<WindowCandidate> {
+    private fun collectWindowCandidates(
+        payload: EventPayload?,
+        snapshot: GuardRuntimeSnapshot
+    ): List<WindowCandidate> {
         val seenPackages = LinkedHashSet<String>()
         val results = ArrayList<WindowCandidate>(4)
 
         val rootNode = runCatching { rootInActiveWindow }.getOrNull()
-        val evtPkg = event?.packageName?.toString()?.takeIf { it.isNotBlank() }
+        val evtPkg = payload?.packageName
         val rootPkg = rootNode?.packageName?.toString()?.takeIf { it.isNotBlank() }
 
-        if (rootPkg != null && seenPackages.add(rootPkg)) {
-            val (texts, viewIds) = collectNodeSignals(rootNode, event)
+        if (rootPkg != null && rootPkg != packageName && seenPackages.add(rootPkg)) {
+            val shouldScrape = needsNodeTreeInspection(rootPkg, snapshot)
+            val (texts, viewIds) = if (shouldScrape) {
+                collectNodeSignals(rootNode, if (evtPkg == rootPkg) payload else null)
+            } else {
+                (if (evtPkg == rootPkg) payload?.texts.orEmpty() else emptyList()) to
+                    (if (evtPkg == rootPkg) payload?.viewIds.orEmpty() else emptyList())
+            }
             results.add(WindowCandidate(rootPkg, texts, viewIds))
         }
 
-        if (evtPkg != null && seenPackages.add(evtPkg)) {
-            val matchingRoot = if (rootPkg == evtPkg) rootNode else null
-            val (texts, viewIds) = collectNodeSignals(matchingRoot, event)
-            results.add(WindowCandidate(evtPkg, texts, viewIds))
+        if (evtPkg != null && evtPkg != packageName && seenPackages.add(evtPkg)) {
+            results.add(
+                WindowCandidate(
+                    packageName = evtPkg,
+                    texts = payload.texts,
+                    viewIds = payload.viewIds
+                )
+            )
         }
 
-        // Also inspect all interactive windows (split-screen, floating windows, PiP)
-        val windowList = runCatching { windows }.getOrNull().orEmpty()
-        for (win in windowList) {
-            val winRoot = runCatching { win.root }.getOrNull() ?: continue
-            val winPkg = winRoot.packageName?.toString()?.takeIf { it.isNotBlank() } ?: continue
-            if (seenPackages.add(winPkg)) {
-                val (texts, viewIds) = collectNodeSignals(winRoot, null)
-                results.add(WindowCandidate(winPkg, texts, viewIds))
+        // Only inspect secondary/split-screen/floating windows on window state changes or watchdog polls (not every content scroll)
+        val shouldInspectAllWindows = payload == null ||
+            payload.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (shouldInspectAllWindows) {
+            val windowList = runCatching { windows }.getOrNull().orEmpty()
+            for (win in windowList) {
+                val winRoot = runCatching { win.root }.getOrNull() ?: continue
+                val winPkg = winRoot.packageName?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                if (winPkg == packageName) continue
+                if (seenPackages.add(winPkg)) {
+                    val (texts, viewIds) = if (needsNodeTreeInspection(winPkg, snapshot)) {
+                        collectNodeSignals(winRoot, null)
+                    } else {
+                        emptyList<String>() to emptyList()
+                    }
+                    results.add(WindowCandidate(winPkg, texts, viewIds))
+                }
             }
         }
 
@@ -305,17 +426,14 @@ class GuardAccessibilityService : AccessibilityService() {
 
     private fun collectNodeSignals(
         root: AccessibilityNodeInfo?,
-        event: AccessibilityEvent?
+        payload: EventPayload?
     ): Pair<List<String>, List<String>> {
-        val texts = ArrayList<String>(28)
-        val viewIds = ArrayList<String>(24)
+        val texts = ArrayList<String>(24)
+        val viewIds = ArrayList<String>(20)
 
-        if (event != null) {
-            event.text.forEach { cs ->
-                cs?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
-            }
-            event.contentDescription?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
-            event.className?.toString()?.takeIf { it.isNotBlank() }?.let { viewIds.add(it) }
+        if (payload != null) {
+            texts.addAll(payload.texts)
+            viewIds.addAll(payload.viewIds)
         }
 
         if (root == null) return texts to viewIds
@@ -324,13 +442,13 @@ class GuardAccessibilityService : AccessibilityService() {
         queue.add(root)
         var visited = 0
 
-        while (queue.isNotEmpty() && visited < 85) {
+        while (queue.isNotEmpty() && visited < 60) {
             val node = queue.removeFirst()
             visited++
             node.text?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
             node.contentDescription?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
             node.viewIdResourceName?.takeIf { it.isNotBlank() }?.let { viewIds.add(it) }
-            val childCount = minOf(node.childCount, 12)
+            val childCount = minOf(node.childCount, 10)
             for (i in 0 until childCount) {
                 runCatching { node.getChild(i) }.getOrNull()?.let { queue.add(it) }
             }
@@ -342,6 +460,8 @@ class GuardAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         watchdogJob?.cancel()
+        workerJob?.cancel()
+        inspectionChannel.close()
         serviceScope.cancel()
         super.onDestroy()
     }

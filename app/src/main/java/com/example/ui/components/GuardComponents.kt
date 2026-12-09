@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
 import com.example.data.GuardDecisionEngine
 import com.example.data.LockPresetDuration
@@ -69,6 +70,25 @@ import com.example.data.PendingChangeEntity
 import com.example.ui.theme.JetBrainsMonoFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+private object AppIconMemoryCache {
+    private val cache = object : LruCache<String, ImageBitmap>(160) {}
+    private val missingPackages = ConcurrentHashMap.newKeySet<String>()
+
+    fun get(packageName: String): ImageBitmap? = cache.get(packageName)
+
+    fun isKnownMissing(packageName: String): Boolean = missingPackages.contains(packageName)
+
+    fun put(packageName: String, bitmap: ImageBitmap) {
+        missingPackages.remove(packageName)
+        cache.put(packageName, bitmap)
+    }
+
+    fun markMissing(packageName: String) {
+        missingPackages.add(packageName)
+    }
+}
 
 @Composable
 fun StatusPill(
@@ -110,12 +130,23 @@ fun AppPackageIcon(
     highlighted: Boolean = false
 ) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, packageName) {
+    val cachedBitmap = remember(packageName) { AppIconMemoryCache.get(packageName) }
+    val bitmap by produceState<ImageBitmap?>(initialValue = cachedBitmap, packageName) {
+        if (cachedBitmap != null || AppIconMemoryCache.isKnownMissing(packageName)) {
+            value = cachedBitmap
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
-            runCatching {
+            val loaded = runCatching {
                 val drawable = context.packageManager.getApplicationIcon(packageName)
-                drawable.toBitmap(width = 128, height = 128).asImageBitmap()
+                drawable.toBitmap(width = 96, height = 96).asImageBitmap()
             }.getOrNull()
+            if (loaded != null) {
+                AppIconMemoryCache.put(packageName, loaded)
+            } else {
+                AppIconMemoryCache.markMissing(packageName)
+            }
+            loaded
         }
     }
 

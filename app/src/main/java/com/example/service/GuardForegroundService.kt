@@ -58,6 +58,10 @@ class GuardForegroundService : Service() {
 
     private fun startHeartbeatMonitor() {
         scope.launch {
+            var lastNotifTitle: String? = null
+            var lastNotifText: String? = null
+            var lastWidgetUpdateMs = 0L
+
             while (isActive) {
                 val app = SelfGuardApplication.instance
                 val snapshot = app.repository.snapshot.value
@@ -74,7 +78,11 @@ class GuardForegroundService : Service() {
                 val text = "Warnings: ${snapshot.settings.warningCount}/${snapshot.settings.warningThreshold} • Blocks: ${snapshot.settings.totalBlocksCount}"
 
                 val nm = getSystemService(android.app.NotificationManager::class.java)
-                nm?.notify(NOTIFICATION_ID, buildStatusNotification(title, text))
+                if (title != lastNotifTitle || text != lastNotifText) {
+                    lastNotifTitle = title
+                    lastNotifText = text
+                    nm?.notify(NOTIFICATION_ID, buildStatusNotification(title, text))
+                }
 
                 if (snapshot.settings.lockdownUntilMs in 1..now) {
                     app.repository.clearExpiredLockdownIfNeeded()
@@ -85,18 +93,26 @@ class GuardForegroundService : Service() {
                     app.repository.clearExpiredCalmModeIfNeeded()
                 }
 
-                GuardWidgetUpdater.updateAllWidgets(this@GuardForegroundService)
-
-                val dueChanges = app.repository.getDueUnnotifiedPendingChanges(now)
-                for (item in dueChanges) {
-                    app.repository.markPendingChangeNotified(item.id)
-                    nm?.notify(
-                        3000 + (item.id.hashCode() and 0x7FFF),
-                        buildCooldownReadyNotification(item.targetLabel)
-                    )
+                val calmActive = GuardDecisionEngine.isCalmModeActive(snapshot.settings, now)
+                val widgetRefreshInterval = if (calmActive) 15_000L else 60_000L
+                if ((now - lastWidgetUpdateMs) >= widgetRefreshInterval) {
+                    lastWidgetUpdateMs = now
+                    GuardWidgetUpdater.updateAllWidgets(this@GuardForegroundService)
                 }
 
-                delay(3000L)
+                if (snapshot.pendingChanges.isNotEmpty()) {
+                    val dueChanges = app.repository.getDueUnnotifiedPendingChanges(now)
+                    for (item in dueChanges) {
+                        app.repository.markPendingChangeNotified(item.id)
+                        nm?.notify(
+                            3000 + (item.id.hashCode() and 0x7FFF),
+                            buildCooldownReadyNotification(item.targetLabel)
+                        )
+                    }
+                }
+
+                val fastLoop = lockdownRemaining > 0L || snapshot.pendingChanges.isNotEmpty()
+                delay(if (fastLoop) 3_000L else 15_000L)
             }
         }
     }

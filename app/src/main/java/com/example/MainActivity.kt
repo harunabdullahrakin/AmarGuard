@@ -146,10 +146,10 @@ class MainActivity : ComponentActivity() {
         requestedWidgetTab.value = intent?.getStringExtra(GuardWidgetUpdater.EXTRA_OPEN_TAB)
         enableEdgeToEdge()
         setContent {
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val themeState by viewModel.themeState.collectAsStateWithLifecycle()
             SelfGuardTheme(
-                darkTheme = uiState.settings.darkModePreferred,
-                themeColor = uiState.settings.themeColor
+                darkTheme = themeState.darkModePreferred,
+                themeColor = themeState.themeColor
             ) {
                 SelfGuardAuthGate(
                     guardViewModel = viewModel,
@@ -278,21 +278,6 @@ private fun SelfGuardAppShell(
     } else {
         null
     }
-    val devicesState = if (cloudSyncViewModel != null) {
-        cloudSyncViewModel.devicesState.collectAsStateWithLifecycle().value
-    } else {
-        CloudUiState.Loading
-    }
-    val cloudLockedAppsState = if (cloudSyncViewModel != null) {
-        cloudSyncViewModel.cloudLockedAppsState.collectAsStateWithLifecycle().value
-    } else {
-        CloudUiState.Loading
-    }
-    val cloudEventsState = if (cloudSyncViewModel != null) {
-        cloudSyncViewModel.cloudEventsState.collectAsStateWithLifecycle().value
-    } else {
-        CloudUiState.Loading
-    }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_SHIELD
     val pendingChallenge = remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -355,8 +340,7 @@ private fun SelfGuardAppShell(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     suppressNextBackgroundLock.value = false
-                    viewModel.refreshPermissions()
-                    viewModel.refreshInstalledApps()
+                    viewModel.onAppResumed()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     val isConfigChange = (context as? Activity)?.isChangingConfigurations == true
@@ -806,6 +790,11 @@ private fun SelfGuardAppShell(
                         }
 
                         composable(ROUTE_SETTINGS) {
+                            val devicesState = if (cloudSyncViewModel != null) {
+                                cloudSyncViewModel.devicesState.collectAsStateWithLifecycle().value
+                            } else {
+                                CloudUiState.Loading
+                            }
                             val deviceCount = (devicesState as? CloudUiState.Success)?.data?.size ?: 1
                             SettingsScreen(
                                 uiState = uiState,
@@ -895,6 +884,9 @@ private fun SelfGuardAppShell(
                                     onSkipSignIn = { navController.popBackStack() }
                                 )
                             } else {
+                                val devicesState by activeCloudVm.devicesState.collectAsStateWithLifecycle()
+                                val cloudLockedAppsState by activeCloudVm.cloudLockedAppsState.collectAsStateWithLifecycle()
+                                val cloudEventsState by activeCloudVm.cloudEventsState.collectAsStateWithLifecycle()
                                 DevicesSyncScreen(
                                     account = activeCloudVm.accountInfo,
                                     syncStatus = activeSyncStatus,

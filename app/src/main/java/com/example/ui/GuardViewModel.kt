@@ -27,6 +27,8 @@ import com.example.service.GuardPermissionHelper
 import com.example.service.GuardPermissionStatus
 import com.example.service.GuardVpnService
 import com.example.service.VisualGuardService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,11 +36,19 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class GuardThemeState(
+    val darkModePreferred: Boolean = GuardSettingsState().darkModePreferred,
+    val themeColor: AppThemeColor = GuardSettingsState().themeColor
+)
 
 data class GuardUiState(
     val settings: GuardSettingsState = GuardSettingsState(),
@@ -58,8 +68,9 @@ data class GuardUiState(
     val appLockCooldownUntilMs: Long = 0L,
     val appLockError: String? = null
 ) {
-    val lockedAppMap: Map<String, LockedAppEntity>
-        get() = lockedApps.associateBy { it.packageName }
+    val lockedAppMap: Map<String, LockedAppEntity> by lazy(LazyThreadSafetyMode.NONE) {
+        lockedApps.associateBy { it.packageName }
+    }
 
     val activeLockedAppCount: Int
         get() = lockedApps.count { GuardDecisionEngine.isAppActivelyLocked(it, nowMs) }
@@ -77,13 +88,14 @@ data class GuardUiState(
         get() = isSettingsLoaded && settings.hasAppLock && !isAppUnlocked
 }
 
+@OptIn(FlowPreview::class)
 class GuardViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as SelfGuardApplication
     private val repository = app.repository
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
-    private val _permissions = MutableStateFlow(GuardPermissionHelper.getStatus(app))
+    private val _permissions = MutableStateFlow(GuardPermissionStatus() to false)
     private val _nowMs = MutableStateFlow(System.currentTimeMillis())
     private val _isLoadingApps = MutableStateFlow(true)
     private val _dailyUsageSummaries = MutableStateFlow<List<DayUsageSummary>>(emptyList())
@@ -92,8 +104,20 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     private val _appLockCooldownUntilMs = MutableStateFlow(0L)
     private val _appLockError = MutableStateFlow<String?>(null)
 
+    @Volatile
+    private var lastInstalledAppsLoadMs = 0L
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
+
+    val themeState: StateFlow<GuardThemeState> = repository.settingsFlow
+        .map { GuardThemeState(darkModePreferred = it.darkModePreferred, themeColor = it.themeColor) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = GuardThemeState()
+        )
 
     val uiState: StateFlow<GuardUiState> = combine(
         repository.settingsFlow.map { it to true },
@@ -114,6 +138,8 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val settingsLoadedPair = values[0] as Pair<GuardSettingsState, Boolean>
+        @Suppress("UNCHECKED_CAST")
+        val permissionsLoadedPair = values[6] as Pair<GuardPermissionStatus, Boolean>
         GuardUiState(
             settings = settingsLoadedPair.first,
             lockedApps = values[1] as List<LockedAppEntity>,
@@ -121,12 +147,12 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
             pendingChanges = values[3] as List<PendingChangeEntity>,
             events = values[4] as List<GuardEventEntity>,
             installedApps = values[5] as List<InstalledAppInfo>,
-            permissions = values[6] as GuardPermissionStatus,
+            permissions = permissionsLoadedPair.first,
             isVisualCaptureRunning = values[7] as Boolean,
             nowMs = values[8] as Long,
             isLoadingApps = values[9] as Boolean,
             dailyUsageSummaries = values[10] as List<DayUsageSummary>,
-            isSettingsLoaded = settingsLoadedPair.second,
+            isSettingsLoaded = settingsLoadedPair.second && permissionsLoadedPair.second,
             isAppUnlocked = values[11] as Boolean,
             appLockFailedAttempts = values[12] as Int,
             appLockCooldownUntilMs = values[13] as Long,
@@ -140,51 +166,105 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         GuardForegroundService.ensureRunning(app)
-        refreshInstalledApps()
-        viewModelScope.launch {
-            repository.eventsFlow.collect { events ->
-                _dailyUsageSummaries.value = repository.loadDailyUsageSummaries(
-                    usageAccessGranted = _permissions.value.usageAccessGranted,
-                    events = events,
-                    installedApps = _installedApps.value
-                )
+        refreshPermissions()
+        refreshInstalledApps(force = true)
+
+        // Single debounced usage-stats pipeline on Dispatchers.IO so startup/resume/events don't query UsageStatsManager repeatedly.
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                repository.eventsFlow,
+                _permissions.map { it.first.usageAccessGranted }.distinctUntilChanged(),
+                _installedApps
+            ) { events, usageGranted, apps ->
+                Triple(events, usageGranted, apps)
             }
+                .debounce(350L)
+                .collect { (events, usageGranted, apps) ->
+                    _dailyUsageSummaries.value = repository.loadDailyUsageSummaries(
+                        usageAccessGranted = usageGranted,
+                        events = events,
+                        installedApps = apps
+                    )
+                }
         }
-        viewModelScope.launch {
+
+        // Smart adaptive clock: only emit 1s UI ticks when a live second-level countdown is active; otherwise tick every 30s.
+        viewModelScope.launch(Dispatchers.Default) {
+            var lastEmittedNow = System.currentTimeMillis()
             while (isActive) {
-                _nowMs.value = System.currentTimeMillis()
-                repository.clearExpiredLockdownIfNeeded()
-                repository.clearExpiredCalmModeIfNeeded()
                 delay(1000L)
+                val now = System.currentTimeMillis()
+                val snapshot = repository.snapshot.value
+                val settings = snapshot.settings
+
+                if (settings.lockdownUntilMs in 1..now) {
+                    repository.clearExpiredLockdownIfNeeded()
+                }
+                if (settings.calmModeActive && settings.calmModeUntilMs in 1..now) {
+                    repository.clearExpiredCalmModeIfNeeded()
+                }
+
+                val appLockCooldown = _appLockCooldownUntilMs.value
+                val hasSecondLevelCountdown =
+                    appLockCooldown > now ||
+                        settings.lockdownUntilMs > now ||
+                        GuardDecisionEngine.isCalmModeActive(settings, now) ||
+                        snapshot.pendingChanges.any { it.readyAtMs > now } ||
+                        (settings.strictModeActive && settings.masterLockUntilMs > now &&
+                            (settings.masterLockUntilMs - now) < LockPresetDuration.DAY_MS) ||
+                        snapshot.lockedApps.values.any {
+                            it.isLocked && it.lockedUntilMs > now &&
+                                (it.lockedUntilMs - now) < LockPresetDuration.DAY_MS
+                        }
+
+                val crossedExpiryBoundary =
+                    (appLockCooldown in (lastEmittedNow + 1)..now) ||
+                        (settings.lockdownUntilMs in (lastEmittedNow + 1)..now) ||
+                        (settings.calmModeUntilMs in (lastEmittedNow + 1)..now) ||
+                        (settings.masterLockUntilMs in (lastEmittedNow + 1)..now) ||
+                        snapshot.pendingChanges.any { it.readyAtMs in (lastEmittedNow + 1)..now } ||
+                        snapshot.lockedApps.values.any { it.lockedUntilMs in (lastEmittedNow + 1)..now }
+
+                if (hasSecondLevelCountdown || crossedExpiryBoundary || (now - lastEmittedNow >= 30_000L)) {
+                    lastEmittedNow = now
+                    _nowMs.value = now
+                }
             }
         }
+    }
+
+    fun onAppResumed() {
+        refreshPermissions()
+        refreshInstalledApps(force = false)
     }
 
     fun refreshPermissions() {
-        _permissions.value = GuardPermissionHelper.getStatus(app)
-        refreshUsageStats()
+        viewModelScope.launch(Dispatchers.IO) {
+            _permissions.value = GuardPermissionHelper.getStatus(app) to true
+        }
     }
 
-    fun refreshInstalledApps() {
+    fun refreshInstalledApps(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && _installedApps.value.isNotEmpty() && (now - lastInstalledAppsLoadMs) < 60_000L) {
+            return
+        }
         viewModelScope.launch {
-            _isLoadingApps.value = true
+            if (_installedApps.value.isEmpty()) {
+                _isLoadingApps.value = true
+            }
             val apps = repository.loadInstalledAndPresetApps()
+            lastInstalledAppsLoadMs = System.currentTimeMillis()
             _installedApps.value = apps
             _isLoadingApps.value = false
-            val events = runCatching { repository.eventsFlow.first() }.getOrDefault(emptyList())
-            _dailyUsageSummaries.value = repository.loadDailyUsageSummaries(
-                usageAccessGranted = _permissions.value.usageAccessGranted,
-                events = events,
-                installedApps = apps
-            )
         }
     }
 
     fun refreshUsageStats() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val events = runCatching { repository.eventsFlow.first() }.getOrDefault(uiState.value.events)
             _dailyUsageSummaries.value = repository.loadDailyUsageSummaries(
-                usageAccessGranted = _permissions.value.usageAccessGranted,
+                usageAccessGranted = _permissions.value.first.usageAccessGranted,
                 events = events,
                 installedApps = _installedApps.value
             )

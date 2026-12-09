@@ -202,9 +202,10 @@ fun AppLockerScreen(
     }
 
     if (showNewAppPicker) {
+        val lockedPkgSet = remember(lockedList) { lockedList.map { it.packageName }.toSet() }
         NewAppPickerDialog(
             allApps = uiState.installedApps,
-            lockedPkgSet = lockedList.map { it.packageName }.toSet(),
+            lockedPkgSet = lockedPkgSet,
             onDismiss = { showNewAppPicker = false },
             onSelectApp = { app ->
                 showNewAppPicker = false
