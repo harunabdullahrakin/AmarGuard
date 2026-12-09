@@ -2,33 +2,42 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.FilterAlt
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.SelfImprovement
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.FilterAlt
-import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.SelfImprovement
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,11 +58,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -66,19 +79,28 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.service.GuardPermissionHelper
+import com.example.service.GuardWidgetUpdater
 import com.example.ui.GuardViewModel
 import com.example.ui.components.FrictionChallengeDialog
-import com.example.ui.screens.AppLockerScreen
+import com.example.ui.screens.AppLockGateScreen
+import com.example.ui.screens.AppLockLoadingVeil
+import com.example.ui.screens.BlocklistScreen
+import com.example.ui.screens.CalmScreen
 import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.FiltersScreen
 import com.example.ui.screens.HardeningScreen
 import com.example.ui.screens.PermissionGateScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StatsScreen
+import com.example.ui.screens.TermsConsentScreen
 import com.example.ui.theme.SelfGuardTheme
+import kotlinx.coroutines.launch
 
-private const val ROUTE_DASHBOARD = "dashboard"
-private const val ROUTE_APPS = "apps"
-private const val ROUTE_FILTERS = "filters"
-private const val ROUTE_HARDENING = "hardening"
+private const val ROUTE_SHIELD = "shield"
+private const val ROUTE_BLOCKLIST = "blocklist"
+private const val ROUTE_CALM = "calm"
+private const val ROUTE_STATS = "stats"
+private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_ADVANCED = "advanced_settings"
 
 private data class NavDestinationItem(
     val route: String,
@@ -88,38 +110,75 @@ private data class NavDestinationItem(
 )
 
 private val DESTINATIONS = listOf(
-    NavDestinationItem(ROUTE_DASHBOARD, "Shield", Icons.Filled.Shield, Icons.Outlined.Shield),
-    NavDestinationItem(ROUTE_APPS, "App Lock", Icons.Filled.Apps, Icons.Outlined.Apps),
-    NavDestinationItem(ROUTE_FILTERS, "Shorts & Web", Icons.Filled.FilterAlt, Icons.Outlined.FilterAlt),
-    NavDestinationItem(ROUTE_HARDENING, "Hardening", Icons.Filled.Security, Icons.Outlined.Security)
+    NavDestinationItem(ROUTE_SHIELD, "Shield", Icons.Filled.Shield, Icons.Outlined.Shield),
+    NavDestinationItem(ROUTE_BLOCKLIST, "Blocklist", Icons.Filled.Block, Icons.Outlined.Block),
+    NavDestinationItem(ROUTE_CALM, "Calm", Icons.Filled.SelfImprovement, Icons.Outlined.SelfImprovement),
+    NavDestinationItem(ROUTE_STATS, "My Stats", Icons.Filled.BarChart, Icons.Outlined.BarChart)
 )
 
 class MainActivity : ComponentActivity() {
     private val viewModel: GuardViewModel by viewModels()
+    private val requestedWidgetTab = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedWidgetTab.value = intent?.getStringExtra(GuardWidgetUpdater.EXTRA_OPEN_TAB)
         enableEdgeToEdge()
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-            SelfGuardTheme(darkTheme = uiState.settings.darkModePreferred) {
-                SelfGuardAppShell(viewModel = viewModel)
+            SelfGuardTheme(
+                darkTheme = uiState.settings.darkModePreferred,
+                themeColor = uiState.settings.themeColor
+            ) {
+                SelfGuardAppShell(
+                    viewModel = viewModel,
+                    requestedWidgetTab = requestedWidgetTab.value,
+                    onConsumeWidgetTab = { requestedWidgetTab.value = null }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val tab = intent.getStringExtra(GuardWidgetUpdater.EXTRA_OPEN_TAB)
+        if (!tab.isNullOrBlank()) {
+            requestedWidgetTab.value = tab
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelfGuardAppShell(viewModel: GuardViewModel) {
+private fun SelfGuardAppShell(
+    viewModel: GuardViewModel,
+    requestedWidgetTab: String?,
+    onConsumeWidgetTab: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_DASHBOARD
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_SHIELD
     val pendingChallenge = remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val suppressNextBackgroundLock = remember { mutableStateOf(false) }
+
+    val launchExternalSystemFlow: (() -> Unit) -> Unit = { launcherBlock ->
+        suppressNextBackgroundLock.value = true
+        launcherBlock()
+    }
+
+    LaunchedEffect(uiState.settings.hasAppLock) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        if (uiState.settings.hasAppLock) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     val runWithChallengeIfNeeded: (Boolean, String, () -> Unit) -> Unit = { requiresFriction, label, action ->
         if (requiresFriction && uiState.settings.challengeLockEnabled) {
@@ -150,11 +209,30 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
         viewModel.refreshPermissions()
     }
 
+    val visualCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.startVisualShield(result.resultCode, data)
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshPermissions()
-                viewModel.refreshInstalledApps()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    suppressNextBackgroundLock.value = false
+                    viewModel.refreshPermissions()
+                    viewModel.refreshInstalledApps()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    val isConfigChange = (context as? Activity)?.isChangingConfigurations == true
+                    if (!isConfigChange && !suppressNextBackgroundLock.value) {
+                        viewModel.onAppBackgrounded()
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -167,11 +245,38 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
         }
     }
 
+    if (!uiState.isSettingsLoaded) {
+        AppLockLoadingVeil()
+        return
+    }
+
+    if (uiState.requiresAppLockUnlock) {
+        AppLockGateScreen(
+            lockType = uiState.settings.appLockType,
+            nowMs = uiState.nowMs,
+            cooldownUntilMs = uiState.appLockCooldownUntilMs,
+            errorMessage = uiState.appLockError,
+            onSubmitSecret = { secret -> viewModel.unlockAppSession(secret) },
+            onClearError = { viewModel.clearAppLockError() },
+            onExitApp = { (context as? Activity)?.moveTaskToBack(true) }
+        )
+        return
+    }
+
+    if (!uiState.settings.termsAccepted) {
+        TermsConsentScreen(
+            onAcceptTerms = { viewModel.acceptTerms() }
+        )
+        return
+    }
+
     val onToggleVpn: (Boolean) -> Unit = { enable ->
         if (enable) {
             val prepareIntent = VpnService.prepare(context)
             if (prepareIntent != null) {
-                vpnPermissionLauncher.launch(prepareIntent)
+                launchExternalSystemFlow {
+                    vpnPermissionLauncher.launch(prepareIntent)
+                }
             } else {
                 viewModel.setVpnEnabled(true)
             }
@@ -182,26 +287,49 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
 
     val onRequestNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            launchExternalSystemFlow {
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         } else {
             viewModel.refreshPermissions()
         }
     }
 
-    if (!uiState.permissions.allRequiredGranted) {
+    val onRequestBatteryUnrestricted: () -> Unit = {
+        launchExternalSystemFlow {
+            val launched = runCatching {
+                context.startActivity(GuardPermissionHelper.buildBatteryOptimizationIntent(context))
+            }.isSuccess
+            if (!launched) {
+                runCatching {
+                    context.startActivity(GuardPermissionHelper.buildBatterySettingsFallbackIntent())
+                }
+            }
+        }
+    }
+
+    if (!uiState.permissions.allRequiredGranted && !uiState.settings.permissionsSkipped) {
         PermissionGateScreen(
             permissions = uiState.permissions,
             onRequestDeviceAdmin = {
-                deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
+                launchExternalSystemFlow {
+                    deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
+                }
             },
             onRequestOverlay = {
-                context.startActivity(GuardPermissionHelper.buildOverlayPermissionIntent(context))
+                launchExternalSystemFlow {
+                    context.startActivity(GuardPermissionHelper.buildOverlayPermissionIntent(context))
+                }
             },
             onRequestAccessibility = {
-                context.startActivity(GuardPermissionHelper.buildAccessibilitySettingsIntent())
+                launchExternalSystemFlow {
+                    context.startActivity(GuardPermissionHelper.buildAccessibilitySettingsIntent())
+                }
             },
+            onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
             onRequestVpn = { onToggleVpn(true) },
-            onRequestNotifications = onRequestNotifications
+            onRequestNotifications = onRequestNotifications,
+            onSkipPermissions = { viewModel.skipPermissionsOnboarding() }
         )
         return
     }
@@ -216,6 +344,23 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
         }
     }
 
+    LaunchedEffect(requestedWidgetTab) {
+        if (requestedWidgetTab == GuardWidgetUpdater.TAB_CALM) {
+            navigateToTab(ROUTE_CALM)
+            onConsumeWidgetTab()
+        }
+    }
+
+    val isSecondaryRoute = currentRoute == ROUTE_SETTINGS || currentRoute == ROUTE_ADVANCED
+    val topBarTitle = when (currentRoute) {
+        ROUTE_SETTINGS -> "Settings"
+        ROUTE_ADVANCED -> "Advanced Settings"
+        ROUTE_BLOCKLIST -> "Blocklist"
+        ROUTE_CALM -> "Calm Mode"
+        ROUTE_STATS -> "My Stats"
+        else -> "SelfGuard"
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -226,31 +371,59 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
             topBar = {
                 CenterAlignedTopAppBar(
                     title = {
-                        Text(
-                            text = "SelfGuard",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!isSecondaryRoute) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
+                                    contentDescription = "SelfGuard logo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = topBarTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        if (isSecondaryRoute) {
+                            IconButton(
+                                onClick = { navController.popBackStack() },
+                                modifier = Modifier.testTag("top_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back"
+                                )
+                            }
+                        }
                     },
                     actions = {
-                        IconButton(
-                            onClick = { viewModel.toggleTheme() },
-                            modifier = Modifier.testTag("toggle_theme_button")
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.settings.darkModePreferred) {
-                                    Icons.Filled.LightMode
-                                } else {
-                                    Icons.Filled.DarkMode
+                        if (currentRoute != ROUTE_SETTINGS) {
+                            IconButton(
+                                onClick = {
+                                    navController.navigate(ROUTE_SETTINGS) {
+                                        launchSingleTop = true
+                                    }
                                 },
-                                contentDescription = "Toggle light or dark theme"
-                            )
+                                modifier = Modifier.testTag("open_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = "Settings"
+                                )
+                            }
                         }
                     }
                 )
             },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && !isSecondaryRoute) {
                     NavigationBar {
                         DESTINATIONS.forEach { dest ->
                             val selected = currentRoute == dest.route
@@ -276,7 +449,7 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail) {
+                if (useRail && !isSecondaryRoute) {
                     NavigationRail {
                         DESTINATIONS.forEach { dest ->
                             val selected = currentRoute == dest.route
@@ -302,51 +475,49 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                 ) {
                     NavHost(
                         navController = navController,
-                        startDestination = ROUTE_DASHBOARD,
+                        startDestination = ROUTE_SHIELD,
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 840.dp)
                     ) {
-                        composable(ROUTE_DASHBOARD) {
+                        composable(ROUTE_SHIELD) {
                             DashboardScreen(
                                 uiState = uiState,
-                                onRequestAccessibility = {
-                                    context.startActivity(GuardPermissionHelper.buildAccessibilitySettingsIntent())
+                                onToggleMasterShield = { enable ->
+                                    runWithChallengeIfNeeded(!enable, "turn off SelfGuard") {
+                                        viewModel.toggleMasterShield(enable)
+                                    }
                                 },
                                 onRequestDeviceAdmin = {
-                                    deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
-                                },
-                                onRequestOverlay = {
-                                    context.startActivity(GuardPermissionHelper.buildOverlayPermissionIntent(context))
-                                },
-                                onToggleVpn = onToggleVpn,
-                                onRequestNotifications = onRequestNotifications,
-                                onEngageUrgeShield = { durationMs -> viewModel.engageUrgeShield(durationMs) },
-                                onInstantCooldown = { viewModel.triggerInstantCooldownLockdown() },
-                                onUpdateWarningThreshold = { limit ->
-                                    val weakened = limit > uiState.settings.warningThreshold
-                                    runWithChallengeIfNeeded(weakened, "raise warning limit") {
-                                        viewModel.updateSettings("warningThreshold:$limit", "Warning Limit -> $limit") {
-                                            it.copy(warningThreshold = limit)
-                                        }
+                                    launchExternalSystemFlow {
+                                        deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
                                     }
                                 },
-                                onUpdateLockdownMinutes = { mins ->
-                                    val weakened = mins < uiState.settings.lockdownDurationMinutes
-                                    runWithChallengeIfNeeded(weakened, "shorten phone lock") {
-                                        viewModel.updateSettings("lockdownDurationMinutes:$mins", "Lockdown -> ${mins}m") {
-                                            it.copy(lockdownDurationMinutes = mins)
-                                        }
+                                onUpdateSetting = { settingKey, label, transform ->
+                                    val before = uiState.settings
+                                    val after = transform(before)
+                                    val weakened = (!after.antiSettingsView && before.antiSettingsView) ||
+                                        (!after.autoBlockNewApps && before.autoBlockNewApps) ||
+                                        (!after.autoBlockNewBrowsers && before.autoBlockNewBrowsers)
+                                    runWithChallengeIfNeeded(weakened, label) {
+                                        viewModel.updateSettings(settingKey, label, transform)
                                     }
+                                },
+                                onCheckInStreak = { viewModel.checkInToday() },
+                                onResetStreak = { viewModel.resetStreak() },
+                                onSaveAccountabilityPartner = { name, contact ->
+                                    viewModel.updateAccountabilityPartner(name, contact)
+                                },
+                                onOpenAdvancedSettings = {
+                                    navController.navigate(ROUTE_ADVANCED) { launchSingleTop = true }
                                 },
                                 onConfirmPendingChange = { item -> viewModel.confirmPendingChange(item) },
-                                onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) },
-                                onOpenAppLocker = { navigateToTab(ROUTE_APPS) }
+                                onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) }
                             )
                         }
 
-                        composable(ROUTE_APPS) {
-                            AppLockerScreen(
+                        composable(ROUTE_BLOCKLIST) {
+                            BlocklistScreen(
                                 uiState = uiState,
                                 onLockApp = { pkg, name, duration, strict, persist, cooldownMins ->
                                     viewModel.lockApp(pkg, name, duration, strict, persist, cooldownMins)
@@ -356,14 +527,6 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                                         viewModel.unlockApp(pkg)
                                     }
                                 },
-                                onConfirmPendingChange = { item -> viewModel.confirmPendingChange(item) },
-                                onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) }
-                            )
-                        }
-
-                        composable(ROUTE_FILTERS) {
-                            FiltersScreen(
-                                uiState = uiState,
                                 onUpdateSetting = { settingKey, label, transform ->
                                     val before = uiState.settings
                                     val after = transform(before)
@@ -379,6 +542,34 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                                 onToggleVpn = { enable ->
                                     runWithChallengeIfNeeded(!enable, "turn off DNS & IP Shield") {
                                         onToggleVpn(enable)
+                                    }
+                                },
+                                onSelectDnsProfile = { profile ->
+                                    val weakened = profile.ordinal > uiState.settings.dnsFilterProfile.ordinal &&
+                                        uiState.settings.vpnFilterEnabled
+                                    runWithChallengeIfNeeded(weakened, "switch DNS to ${profile.label}") {
+                                        viewModel.setDnsFilterProfile(profile)
+                                    }
+                                },
+                                onToggleVisualShield = { enable ->
+                                    if (enable || !uiState.isVisualCaptureRunning) {
+                                        val mgr = context.getSystemService(MediaProjectionManager::class.java)
+                                        if (mgr != null) {
+                                            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                                mgr.createScreenCaptureIntent(
+                                                    MediaProjectionConfig.createConfigForDefaultDisplay()
+                                                )
+                                            } else {
+                                                mgr.createScreenCaptureIntent()
+                                            }
+                                            launchExternalSystemFlow {
+                                                visualCaptureLauncher.launch(captureIntent)
+                                            }
+                                        }
+                                    } else {
+                                        runWithChallengeIfNeeded(true, "turn off Visual Screen Shield") {
+                                            viewModel.disableVisualShield()
+                                        }
                                     }
                                 },
                                 onAddWebRule = { pattern, type -> viewModel.addWebRule(pattern, type) },
@@ -397,7 +588,129 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                             )
                         }
 
-                        composable(ROUTE_HARDENING) {
+                        composable(ROUTE_CALM) {
+                            CalmScreen(
+                                uiState = uiState,
+                                onStartCalmMode = { durationMs, preventExit ->
+                                    viewModel.startCalmMode(durationMs, preventExit)
+                                },
+                                onStopCalmMode = {
+                                    runWithChallengeIfNeeded(true, "exit Calm Mode") {
+                                        viewModel.stopCalmMode()
+                                    }
+                                },
+                                onTogglePreventExit = { enable ->
+                                    runWithChallengeIfNeeded(!enable && uiState.isCalmModeActive, "disable Prevent Exit") {
+                                        viewModel.setCalmPreventExit(enable)
+                                    }
+                                },
+                                onToggleAllowedApp = { pkg ->
+                                    viewModel.toggleCalmAllowedApp(pkg)
+                                },
+                                onSetAllowedApps = { pkgs ->
+                                    viewModel.setCalmAllowedApps(pkgs)
+                                }
+                            )
+                        }
+
+                        composable(ROUTE_STATS) {
+                            StatsScreen(
+                                uiState = uiState,
+                                onRequestUsageAccess = {
+                                    launchExternalSystemFlow {
+                                        val launched = runCatching {
+                                            context.startActivity(
+                                                GuardPermissionHelper.buildUsageAccessSettingsIntent(context)
+                                            )
+                                        }.isSuccess
+                                        if (!launched) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    GuardPermissionHelper.buildUsageAccessFallbackIntent()
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onApplyRecommendation = { action ->
+                                    viewModel.applyRecommendationAction(action)
+                                },
+                                onOpenCalm = { navigateToTab(ROUTE_CALM) },
+                                onOpenBlocklist = { navigateToTab(ROUTE_BLOCKLIST) }
+                            )
+                        }
+
+                        composable(ROUTE_SETTINGS) {
+                            SettingsScreen(
+                                uiState = uiState,
+                                onToggleDarkMode = { viewModel.toggleTheme() },
+                                onSelectThemeColor = { color -> viewModel.setThemeColor(color) },
+                                onConfigureAppLock = { type, newSecret, currentSecret, lockOnBg, onFinished ->
+                                    viewModel.configureAppLock(type, newSecret, currentSecret, lockOnBg, onFinished)
+                                },
+                                onDisableAppLock = { currentSecret, onFinished ->
+                                    viewModel.disableAppLock(currentSecret, onFinished)
+                                },
+                                onToggleAppLockOnBackground = { enable ->
+                                    runWithChallengeIfNeeded(!enable, "keep unlocked in background") {
+                                        viewModel.setAppLockOnBackground(enable)
+                                    }
+                                },
+                                onLockAppNow = { viewModel.lockAppSessionNow() },
+                                onRequestAccessibility = {
+                                    launchExternalSystemFlow {
+                                        context.startActivity(GuardPermissionHelper.buildAccessibilitySettingsIntent())
+                                    }
+                                },
+                                onRequestDeviceAdmin = {
+                                    launchExternalSystemFlow {
+                                        deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
+                                    }
+                                },
+                                onRequestOverlay = {
+                                    launchExternalSystemFlow {
+                                        context.startActivity(GuardPermissionHelper.buildOverlayPermissionIntent(context))
+                                    }
+                                },
+                                onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+                                onToggleVpn = { enable ->
+                                    runWithChallengeIfNeeded(!enable, "turn off DNS & IP Shield") {
+                                        onToggleVpn(enable)
+                                    }
+                                },
+                                onRequestNotifications = onRequestNotifications,
+                                onUpdateWarningThreshold = { limit ->
+                                    val weakened = limit > uiState.settings.warningThreshold
+                                    runWithChallengeIfNeeded(weakened, "raise warning limit") {
+                                        viewModel.updateSettings("warningThreshold:$limit", "Warning Limit -> $limit") {
+                                            it.copy(warningThreshold = limit)
+                                        }
+                                    }
+                                },
+                                onUpdateLockdownMinutes = { mins ->
+                                    val weakened = mins < uiState.settings.lockdownDurationMinutes
+                                    runWithChallengeIfNeeded(weakened, "shorten phone lock") {
+                                        viewModel.updateSettings("lockdownDurationMinutes:$mins", "Lockdown -> ${mins}m") {
+                                            it.copy(lockdownDurationMinutes = mins)
+                                        }
+                                    }
+                                },
+                                onInstantCooldown = { viewModel.triggerInstantCooldownLockdown() },
+                                onOpenAdvancedSettings = {
+                                    navController.navigate(ROUTE_ADVANCED) { launchSingleTop = true }
+                                },
+                                onReopenPermissionsSetup = {
+                                    viewModel.resumePermissionsOnboarding()
+                                },
+                                onWidgetPinFeedback = { msg ->
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar(msg)
+                                    }
+                                }
+                            )
+                        }
+
+                        composable(ROUTE_ADVANCED) {
                             HardeningScreen(
                                 uiState = uiState,
                                 onUpdateSetting = { settingKey, label, transform ->
@@ -419,7 +732,9 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                                     viewModel.engageMasterStrictCommitment(durationMs)
                                 },
                                 onRequestDeviceAdmin = {
-                                    deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
+                                    launchExternalSystemFlow {
+                                        deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
+                                    }
                                 },
                                 onConfirmPendingChange = { item -> viewModel.confirmPendingChange(item) },
                                 onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) },

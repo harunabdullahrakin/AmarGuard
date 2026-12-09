@@ -65,9 +65,9 @@ jobs:
         run: |
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --stacktrace
+            ./gradlew :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --stacktrace
           else
-            gradle :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --stacktrace
+            gradle :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --stacktrace
           fi
 
       - name: Prepare APK for Release

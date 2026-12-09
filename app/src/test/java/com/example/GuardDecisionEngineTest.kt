@@ -1,6 +1,8 @@
 package com.example
 
+import com.example.data.AppThemeColor
 import com.example.data.BlockedWebRuleEntity
+import com.example.data.DnsFilterProfile
 import com.example.data.GuardDecision
 import com.example.data.GuardDecisionEngine
 import com.example.data.GuardSettingsState
@@ -177,5 +179,145 @@ class GuardDecisionEngineTest {
         val code = GuardDecisionEngine.generateChallengeCode(16)
         assertEquals(19, code.length) // 16 chars + 3 dashes
         assertEquals(4, code.split("-").size)
+    }
+
+    @Test
+    fun `blocks battery restriction or force stop attempts during pending cooldown`() {
+        val now = 1_000_000L
+        val settings = GuardSettingsState(antiSettingsView = true)
+        val decision = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.android.settings",
+            selfPackageName = "com.aistudio.selfguard.kestrel",
+            visibleTexts = listOf("SelfGuard", "App battery usage", "Restricted"),
+            visibleViewIds = emptyList(),
+            settings = settings,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = now,
+            hasPendingCooldowns = true
+        )
+        assertTrue(decision is GuardDecision.BlockSettingsTamper)
+    }
+
+    @Test
+    fun `calm mode blocks distracting apps while keeping allowed apps open`() {
+        val now = 1_000_000L
+        val settings = GuardSettingsState(
+            calmModeActive = true,
+            calmModeUntilMs = now + 1_800_000L,
+            calmPreventExit = true,
+            calmAllowedPackages = setOf("com.spotify.music")
+        )
+
+        val blocked = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.instagram.android",
+            selfPackageName = "com.aistudio.selfguard.kestrel",
+            visibleTexts = emptyList(),
+            visibleViewIds = emptyList(),
+            settings = settings,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = now
+        )
+        assertTrue(blocked is GuardDecision.BlockApp)
+
+        val allowedUserApp = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.spotify.music",
+            selfPackageName = "com.aistudio.selfguard.kestrel",
+            visibleTexts = emptyList(),
+            visibleViewIds = emptyList(),
+            settings = settings,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = now
+        )
+        assertTrue(allowedUserApp is GuardDecision.Allow)
+
+        val settingsLocked = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.android.settings",
+            selfPackageName = "com.aistudio.selfguard.kestrel",
+            visibleTexts = emptyList(),
+            visibleViewIds = emptyList(),
+            settings = settings,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = now
+        )
+        assertTrue(settingsLocked is GuardDecision.BlockSettingsTamper)
+        assertFalse(GuardDecisionEngine.canDisableShield(settings, now))
+    }
+
+    @Test
+    fun `streak calculation and affirmations produce stable output`() {
+        val start = 1_000_000L
+        val threeDaysLater = start + 3 * 86_400_000L + 5 * 3_600_000L
+        assertEquals(3, GuardDecisionEngine.computeStreakDays(start, threeDaysLater))
+        assertEquals("3d 5h", GuardDecisionEngine.formatStreakDuration(start, threeDaysLater))
+        assertTrue(GuardDecisionEngine.affirmationForToday(threeDaysLater, 0).isNotBlank())
+    }
+
+    @Test
+    fun `blocks package installer uninstall and oem power menu whenever shieldEnabled without master lock`() {
+        val now = 1_000_000L
+        val settings = GuardSettingsState(
+            shieldEnabled = true,
+            antiSettingsView = true,
+            antiPowerRestart = true,
+            strictModeActive = false,
+            masterLockUntilMs = 0L
+        )
+
+        val uninstallDecision = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.samsung.android.packageinstaller",
+            selfPackageName = "com.aistudio.selfguard.kestrel",
+            visibleTexts = listOf("SelfGuard", "Do you want to uninstall this app?"),
+            visibleViewIds = emptyList(),
+            settings = settings,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = now
+        )
+        assertTrue(uninstallDecision is GuardDecision.BlockSettingsTamper)
+
+        val powerDecision = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.samsung.android.globalactions",
+            selfPackageName = "com.aistudio.selfguard.kestrel",
+            visibleTexts = listOf("Power off", "Restart"),
+            visibleViewIds = emptyList(),
+            settings = settings,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = now
+        )
+        assertTrue(powerDecision is GuardDecision.BlockPowerMenu)
+
+        val batteryGrantAllowed = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.android.settings",
+            selfPackageName = "com.aistudio.selfguard.kestrel",
+            visibleTexts = listOf("Let SelfGuard always run in background?"),
+            visibleViewIds = emptyList(),
+            settings = settings,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = now,
+            allowBatteryGrantFlow = true
+        )
+        assertTrue(batteryGrantAllowed is GuardDecision.Allow)
+    }
+
+    @Test
+    fun `cleanbrowsing dns profile is default with fallback and logo theme is default`() {
+        val defaults = GuardSettingsState()
+        assertEquals(DnsFilterProfile.CLEANBROWSING_FAMILY, defaults.dnsFilterProfile)
+        assertEquals(AppThemeColor.TANGERINE, defaults.themeColor)
+        assertFalse(defaults.termsAccepted)
+        assertFalse(defaults.permissionsSkipped)
+
+        val chain = DnsFilterProfile.CLEANBROWSING_FAMILY.resolveUpstreamChain()
+        assertEquals(
+            listOf("185.228.168.168", "185.228.169.168", "1.1.1.3", "1.0.0.3"),
+            chain
+        )
+        assertEquals("185.228.168.10", DnsFilterProfile.CLEANBROWSING_ADULT.primaryIp)
     }
 }

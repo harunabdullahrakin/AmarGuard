@@ -40,23 +40,103 @@ object GuardDecisionEngine {
         "com.android.settings",
         "com.google.android.packageinstaller",
         "com.android.packageinstaller",
+        "com.samsung.android.packageinstaller",
+        "com.miui.packageinstaller",
+        "com.oplus.packageinstaller",
+        "com.coloros.packageinstaller",
+        "com.vivo.packageinstaller",
+        "com.huawei.packageinstaller",
         "com.miui.securitycenter",
+        "com.miui.powerkeeper",
         "com.samsung.android.lool",
+        "com.samsung.android.sm",
         "com.coloros.safecenter",
-        "com.oplus.appdetail"
+        "com.oplus.appdetail",
+        "com.oplus.battery",
+        "com.huawei.systemmanager",
+        "com.oneplus.security",
+        "com.vivo.permissionmanager",
+        "com.iqoo.secure"
+    )
+
+    val PACKAGE_INSTALLER_PACKAGES = setOf(
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.samsung.android.packageinstaller",
+        "com.miui.packageinstaller",
+        "com.oplus.packageinstaller",
+        "com.coloros.packageinstaller",
+        "com.vivo.packageinstaller",
+        "com.huawei.packageinstaller"
+    )
+
+    val POWER_MENU_PACKAGES = setOf(
+        "android",
+        "com.android.systemui",
+        "com.samsung.android.globalactions",
+        "com.miui.globalactions",
+        "com.oplus.globalactions",
+        "com.coloros.globalactions"
     )
 
     val BROWSER_PACKAGES = setOf(
         "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.chrome.canary",
         "org.mozilla.firefox",
+        "org.mozilla.firefox_beta",
+        "org.mozilla.focus",
         "com.sec.android.app.sbrowser",
+        "com.sec.android.app.sbrowser.beta",
         "com.opera.browser",
         "com.opera.mini.native",
+        "com.opera.gx",
         "com.brave.browser",
         "com.microsoft.emmx",
         "com.duckduckgo.mobile.android",
         "com.UCMobile.intl",
-        "org.chromium.webview_shell"
+        "org.chromium.webview_shell",
+        "com.kiwibrowser.browser",
+        "com.vivaldi.browser",
+        "mark.via.gp",
+        "org.torproject.torbrowser",
+        "us.spotco.fennec_dos",
+        "com.yandex.browser",
+        "com.mi.globalbrowser",
+        "com.aloha.browser",
+        "com.cloudmosa.puffinFree"
+    )
+
+    val CALM_ESSENTIAL_PACKAGES = setOf(
+        "com.android.dialer",
+        "com.google.android.dialer",
+        "com.samsung.android.dialer",
+        "com.android.contacts",
+        "com.google.android.contacts",
+        "com.samsung.android.contacts",
+        "com.android.deskclock",
+        "com.google.android.deskclock",
+        "com.sec.android.app.clockpackage",
+        "com.android.mms",
+        "com.google.android.apps.messaging",
+        "com.samsung.android.messaging",
+        "com.android.systemui",
+        "com.google.android.permissioncontroller",
+        "com.android.permissioncontroller"
+    )
+
+    val DAILY_AFFIRMATIONS = listOf(
+        "I choose clarity and long-term peace over short-lived impulse.",
+        "Every urge passes in minutes; my focus compounds for years.",
+        "Silence and stillness give me my attention back.",
+        "I am in command of what enters my mind today.",
+        "Small daily discipline builds unshakeable confidence.",
+        "I protect my energy for the people and goals that truly matter.",
+        "Comfort comes from keeping promises I made to myself.",
+        "Attention is my most valuable asset — I guard it intentionally.",
+        "Progress is built one calm, deliberate decision at a time.",
+        "I step away from endless feeds and back into real life."
     )
 
     val TIKTOK_PACKAGES = setOf(
@@ -107,6 +187,42 @@ object GuardDecisionEngine {
         return settings.strictModeActive && settings.masterLockUntilMs > nowMs
     }
 
+    fun isCalmModeActive(settings: GuardSettingsState, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return settings.calmModeActive && settings.calmModeUntilMs > nowMs
+    }
+
+    fun computeStreakDays(streakStartMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
+        if (streakStartMs <= 0L || nowMs <= streakStartMs) return 0
+        return ((nowMs - streakStartMs) / LockPresetDuration.DAY_MS).toInt()
+    }
+
+    fun formatStreakDuration(streakStartMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (streakStartMs <= 0L || nowMs <= streakStartMs) return "0d 0h"
+        val elapsed = nowMs - streakStartMs
+        val days = elapsed / LockPresetDuration.DAY_MS
+        val hours = (elapsed % LockPresetDuration.DAY_MS) / LockPresetDuration.HOUR_MS
+        val minutes = (elapsed % LockPresetDuration.HOUR_MS) / LockPresetDuration.MINUTE_MS
+        return when {
+            days > 0 -> "${days}d ${hours}h"
+            hours > 0 -> "${hours}h ${minutes}m"
+            else -> "${minutes}m"
+        }
+    }
+
+    fun currentDayKey(nowMs: Long = System.currentTimeMillis()): Int {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        val year = cal.get(java.util.Calendar.YEAR)
+        val month = cal.get(java.util.Calendar.MONTH) + 1
+        val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        return year * 10000 + month * 100 + day
+    }
+
+    fun affirmationForToday(nowMs: Long = System.currentTimeMillis(), offset: Int = 0): String {
+        val dayIndex = (nowMs / LockPresetDuration.DAY_MS).toInt() + offset
+        val idx = ((dayIndex % DAILY_AFFIRMATIONS.size) + DAILY_AFFIRMATIONS.size) % DAILY_AFFIRMATIONS.size
+        return DAILY_AFFIRMATIONS[idx]
+    }
+
     fun isAppActivelyLocked(app: LockedAppEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!app.isLocked) return false
         return app.lockedUntilMs == 0L || app.lockedUntilMs > nowMs
@@ -121,7 +237,8 @@ object GuardDecisionEngine {
     }
 
     fun canDisableShield(settings: GuardSettingsState, nowMs: Long = System.currentTimeMillis()): Boolean {
-        return !isMasterLockActive(settings, nowMs) && settings.lockdownUntilMs <= nowMs
+        val calmLocked = isCalmModeActive(settings, nowMs) && settings.calmPreventExit
+        return !isMasterLockActive(settings, nowMs) && settings.lockdownUntilMs <= nowMs && !calmLocked
     }
 
     fun currentMinuteOfDay(nowMs: Long = System.currentTimeMillis()): Int {
@@ -224,9 +341,12 @@ object GuardDecisionEngine {
         lockedApps: Map<String, LockedAppEntity>,
         webRules: List<BlockedWebRuleEntity>,
         nowMs: Long = System.currentTimeMillis(),
-        minuteOfDay: Int = currentMinuteOfDay(nowMs)
+        minuteOfDay: Int = currentMinuteOfDay(nowMs),
+        hasPendingCooldowns: Boolean = false,
+        calmSafeSystemPackages: Set<String> = emptySet(),
+        allowBatteryGrantFlow: Boolean = false
     ): GuardDecision {
-        // 0. If 5-minute device penalty lockdown is active, block everything except SelfGuard lock screen & phone dialer
+        // 0. If device penalty lockdown is active, block everything except SelfGuard lock screen & phone dialer
         if (settings.lockdownUntilMs > nowMs &&
             foregroundPackage != selfPackageName &&
             foregroundPackage != "com.android.dialer" &&
@@ -236,43 +356,105 @@ object GuardDecisionEngine {
             return GuardDecision.DeviceLockdownActive(settings.lockdownUntilMs)
         }
 
+        val calmActive = isCalmModeActive(settings, nowMs)
+        val masterLocked = isMasterLockActive(settings, nowMs)
+
+        // If the master switch is turned OFF (and neither Calm Mode nor Strict Commitment is active), allow normal usage.
+        if (!settings.shieldEnabled && !calmActive && !masterLocked) {
+            return GuardDecision.Allow
+        }
+
         val combinedTextLower = visibleTexts.joinToString(" ").lowercase()
         val combinedIdsLower = visibleViewIds.joinToString(" ").lowercase()
         val scheduleActiveNow = isWithinFocusSchedule(settings, minuteOfDay)
 
-        // 1. Anti-Power / Restart Menu Shield during active lock, schedule, or strict mode
-        val hasActiveCommitment = isMasterLockActive(settings, nowMs) ||
+        val hasActiveCommitment = masterLocked ||
+            calmActive ||
             scheduleActiveNow ||
+            hasPendingCooldowns ||
             lockedApps.values.any { isAppActivelyLocked(it, nowMs) }
-        if (settings.antiPowerRestart && hasActiveCommitment &&
-            (foregroundPackage == "android" || foregroundPackage == "com.android.systemui")
-        ) {
-            val isPowerDialog = (combinedTextLower.contains("power off") ||
+        val activeProtectionScope = settings.shieldEnabled || hasActiveCommitment
+
+        // 1. Anti-Power / Shutdown / Restart Menu Shield across Stock, Samsung, Xiaomi, OPPO/OnePlus
+        val isPowerHost = foregroundPackage in POWER_MENU_PACKAGES ||
+            foregroundPackage.contains("globalactions", ignoreCase = true)
+        if (settings.antiPowerRestart && activeProtectionScope && isPowerHost) {
+            val hasPowerOption = combinedTextLower.contains("power off") ||
+                combinedTextLower.contains("shut down") ||
+                combinedTextLower.contains("shutdown") ||
                 combinedTextLower.contains("restart") ||
-                combinedTextLower.contains("reboot")) &&
-                (combinedTextLower.contains("emergency") ||
-                    combinedTextLower.contains("power") ||
-                    combinedIdsLower.contains("global_actions"))
-            if (isPowerDialog) {
-                return GuardDecision.BlockPowerMenu("Power / Restart dialog intercepted during active SelfGuard lock")
+                combinedTextLower.contains("reboot")
+            val hasPowerContext = combinedTextLower.contains("emergency") ||
+                combinedTextLower.contains("power") ||
+                combinedTextLower.contains("restart") ||
+                combinedTextLower.contains("reboot") ||
+                combinedTextLower.contains("lockdown") ||
+                combinedIdsLower.contains("global_actions") ||
+                combinedIdsLower.contains("power")
+            if (hasPowerOption && hasPowerContext) {
+                return GuardDecision.BlockPowerMenu("Power / Restart dialog intercepted by SelfGuard shield")
             }
         }
 
-        // 2. Anti-Settings View / Anti-Tamper for SelfGuard & Accessibility/Device Admin
-        if (settings.antiSettingsView && hasActiveCommitment && foregroundPackage in SETTINGS_PACKAGES) {
+        // 2. Anti-Settings View / Anti-Uninstall / Anti-Force-Stop / Anti-Battery-Tamper
+        if (settings.antiSettingsView && activeProtectionScope && foregroundPackage in SETTINGS_PACKAGES) {
             val mentionsSelfGuard = combinedTextLower.contains("selfguard") ||
                 combinedTextLower.contains("self guard") ||
                 combinedTextLower.contains(selfPackageName.lowercase())
-            val mentionsTamperControls = combinedTextLower.contains("device admin") ||
-                combinedTextLower.contains("deactivate") ||
-                combinedTextLower.contains("force stop") ||
-                combinedTextLower.contains("uninstall") ||
-                combinedTextLower.contains("accessibility")
-            if (mentionsSelfGuard && mentionsTamperControls) {
-                return GuardDecision.BlockSettingsTamper("Blocked attempt to view or modify SelfGuard in System Settings")
+            if (mentionsSelfGuard) {
+                if (foregroundPackage in PACKAGE_INSTALLER_PACKAGES) {
+                    return GuardDecision.BlockSettingsTamper("Blocked attempt to uninstall SelfGuard")
+                }
+
+                val isBatteryPromptOnly = allowBatteryGrantFlow &&
+                    ((combinedTextLower.contains("always run") && combinedTextLower.contains("background")) ||
+                        combinedTextLower.contains("stop optimizing battery usage") ||
+                        combinedTextLower.contains("ignore battery"))
+                if (!isBatteryPromptOnly) {
+                    val mentionsTamperControls = combinedTextLower.contains("device admin") ||
+                        combinedTextLower.contains("deactivate") ||
+                        combinedTextLower.contains("force stop") ||
+                        combinedTextLower.contains("uninstall") ||
+                        combinedTextLower.contains("accessibility") ||
+                        combinedTextLower.contains("clear data") ||
+                        combinedTextLower.contains("clear storage") ||
+                        combinedTextLower.contains("battery") ||
+                        combinedTextLower.contains("restricted") ||
+                        combinedTextLower.contains("optimize") ||
+                        combinedTextLower.contains("background")
+                    if (mentionsTamperControls) {
+                        return GuardDecision.BlockSettingsTamper("Blocked attempt to stop, uninstall, restrict battery, or modify SelfGuard in Settings")
+                    }
+                    if (combinedTextLower.contains("app info") ||
+                        combinedTextLower.contains("storage") ||
+                        combinedTextLower.contains("permissions")
+                    ) {
+                        return GuardDecision.BlockSettingsTamper("Blocked viewing SelfGuard App Info in Settings")
+                    }
+                }
             }
-            if (mentionsSelfGuard && (combinedTextLower.contains("app info") || combinedTextLower.contains("storage"))) {
-                return GuardDecision.BlockSettingsTamper("Blocked viewing SelfGuard App Info in Settings")
+        }
+
+        // 2b. Calm Mode: block nearly every app except SelfGuard, essentials, launcher/IME, and user's allowed list
+        if (calmActive &&
+            foregroundPackage != selfPackageName &&
+            foregroundPackage !in CALM_ESSENTIAL_PACKAGES &&
+            foregroundPackage !in calmSafeSystemPackages &&
+            foregroundPackage !in settings.calmAllowedPackages
+        ) {
+            if (foregroundPackage in SETTINGS_PACKAGES) {
+                if (settings.calmPreventExit) {
+                    return GuardDecision.BlockSettingsTamper("Settings locked while Calm Mode Prevent Exit is active")
+                }
+            } else {
+                val blockedTitle = lockedApps[foregroundPackage]?.appName
+                    ?: foregroundPackage.substringAfterLast('.').replaceFirstChar(Char::uppercase)
+                return GuardDecision.BlockApp(
+                    packageName = foregroundPackage,
+                    appName = blockedTitle,
+                    lockedUntilMs = settings.calmModeUntilMs,
+                    reason = "Calm Mode is active. Only your allowed apps are open."
+                )
             }
         }
 

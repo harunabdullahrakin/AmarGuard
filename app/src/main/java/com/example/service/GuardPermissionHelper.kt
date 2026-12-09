@@ -1,6 +1,7 @@
 package com.example.service
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -9,6 +10,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
+import android.os.Process
 import android.provider.Settings
 import android.text.TextUtils
 import androidx.core.content.ContextCompat
@@ -17,16 +20,19 @@ data class GuardPermissionStatus(
     val accessibilityEnabled: Boolean = false,
     val deviceAdminEnabled: Boolean = false,
     val overlayEnabled: Boolean = false,
+    val batteryUnrestricted: Boolean = false,
     val vpnPrepared: Boolean = false,
-    val notificationsGranted: Boolean = true
+    val notificationsGranted: Boolean = true,
+    val usageAccessGranted: Boolean = false
 ) {
     val coreShieldsReady: Boolean
-        get() = accessibilityEnabled && overlayEnabled && deviceAdminEnabled
+        get() = accessibilityEnabled && overlayEnabled && deviceAdminEnabled && batteryUnrestricted
 
     val allRequiredGranted: Boolean
         get() = accessibilityEnabled &&
             deviceAdminEnabled &&
             overlayEnabled &&
+            batteryUnrestricted &&
             vpnPrepared &&
             notificationsGranted
 
@@ -35,6 +41,7 @@ data class GuardPermissionStatus(
             accessibilityEnabled,
             deviceAdminEnabled,
             overlayEnabled,
+            batteryUnrestricted,
             vpnPrepared,
             notificationsGranted
         ).count { it }
@@ -46,6 +53,7 @@ object GuardPermissionHelper {
         val accessibility = isAccessibilityServiceEnabled(context)
         val deviceAdmin = isDeviceAdminActive(context)
         val overlay = Settings.canDrawOverlays(context)
+        val batteryUnrestricted = isBatteryOptimizationIgnored(context)
         val vpn = VpnService.prepare(context) == null
         val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -55,13 +63,40 @@ object GuardPermissionHelper {
         } else {
             true
         }
+        val usageAccess = isUsageAccessGranted(context)
         return GuardPermissionStatus(
             accessibilityEnabled = accessibility,
             deviceAdminEnabled = deviceAdmin,
             overlayEnabled = overlay,
+            batteryUnrestricted = batteryUnrestricted,
             vpnPrepared = vpn,
-            notificationsGranted = notifications
+            notificationsGranted = notifications,
+            usageAccessGranted = usageAccess
         )
+    }
+
+    @Suppress("DEPRECATION")
+    fun isUsageAccessGranted(context: Context): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        } else {
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    fun isBatteryOptimizationIgnored(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
@@ -121,6 +156,36 @@ object GuardPermissionHelper {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun buildBatteryOptimizationIntent(context: Context): Intent {
+        return Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun buildBatterySettingsFallbackIntent(): Intent {
+        return Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun buildUsageAccessSettingsIntent(context: Context): Intent {
+        return Intent(
+            Settings.ACTION_USAGE_ACCESS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun buildUsageAccessFallbackIntent(): Intent {
+        return Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }

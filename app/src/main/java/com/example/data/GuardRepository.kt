@@ -3,6 +3,9 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.view.inputmethod.InputMethodManager
+import com.example.service.GuardWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -18,7 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
 data class GuardRuntimeSnapshot(
     val settings: GuardSettingsState = GuardSettingsState(),
     val lockedApps: Map<String, LockedAppEntity> = emptyMap(),
-    val webRules: List<BlockedWebRuleEntity> = emptyList()
+    val webRules: List<BlockedWebRuleEntity> = emptyList(),
+    val pendingChanges: List<PendingChangeEntity> = emptyList()
 )
 
 sealed class CooldownActionResult {
@@ -42,6 +47,10 @@ class GuardRepository(
     private val _snapshot = MutableStateFlow(GuardRuntimeSnapshot())
     val snapshot: StateFlow<GuardRuntimeSnapshot> = _snapshot.asStateFlow()
 
+    @Volatile
+    var calmSafeSystemPackages: Set<String> = emptySet()
+        private set
+
     val settingsFlow: Flow<GuardSettingsState> = preferences.settingsFlow
     val lockedAppsFlow: Flow<List<LockedAppEntity>> = lockedAppDao.observeAll()
     val webRulesFlow: Flow<List<BlockedWebRuleEntity>> = webRuleDao.observeAll()
@@ -54,25 +63,61 @@ class GuardRepository(
 
     init {
         scope.launch {
+            calmSafeSystemPackages = resolveCalmSafeSystemPackages()
             if (webRuleDao.count() == 0) {
                 webRuleDao.insertAll(GuardDecisionEngine.DEFAULT_WEB_RULES)
+            }
+            val current = preferences.settingsFlow.first()
+            val now = System.currentTimeMillis()
+            if (current.streakStartMs == 0L) {
+                preferences.update { state ->
+                    if (state.streakStartMs == 0L) state.copy(streakStartMs = now) else state
+                }
+            } else {
+                val days = GuardDecisionEngine.computeStreakDays(current.streakStartMs, now)
+                if (days > current.bestStreakDays) {
+                    preferences.update { state ->
+                        state.copy(bestStreakDays = maxOf(state.bestStreakDays, days))
+                    }
+                }
             }
         }
         scope.launch {
             combine(
                 preferences.settingsFlow,
                 lockedAppDao.observeAll(),
-                webRuleDao.observeAll()
-            ) { settings, apps, rules ->
+                webRuleDao.observeAll(),
+                pendingChangeDao.observeAll()
+            ) { settings, apps, rules, pending ->
                 GuardRuntimeSnapshot(
                     settings = settings,
                     lockedApps = apps.associateBy { it.packageName },
-                    webRules = rules
+                    webRules = rules,
+                    pendingChanges = pending
                 )
             }.collect { snap ->
                 _snapshot.value = snap
+                GuardWidgetUpdater.updateAllWidgets(context)
             }
         }
+    }
+
+    private fun resolveCalmSafeSystemPackages(): Set<String> {
+        val safe = LinkedHashSet<String>()
+        val pm = context.packageManager
+        runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            pm.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY).forEach { info ->
+                info.activityInfo?.packageName?.let { safe.add(it) }
+            }
+        }
+        runCatching {
+            val imm = context.getSystemService(InputMethodManager::class.java)
+            imm?.enabledInputMethodList?.forEach { imi ->
+                safe.add(imi.packageName)
+            }
+        }
+        return safe
     }
 
     suspend fun loadInstalledAndPresetApps(): List<InstalledAppInfo> = withContext(Dispatchers.IO) {
@@ -122,7 +167,6 @@ class GuardRepository(
         val existing = lockedAppDao.getByPackage(packageName)
         val newUntil = if (durationMs <= 0L) 0L else now + durationMs
 
-        // Strict lock prevents shortening an active lock timer or lowering cooldown
         if (existing != null && existing.isLocked && existing.isStrictLocked && existing.lockedUntilMs > now) {
             if (newUntil != 0L && newUntil < existing.lockedUntilMs) {
                 return Result.failure(IllegalStateException("Strict lock active: can only extend duration."))
@@ -217,6 +261,7 @@ class GuardRepository(
         lockedAppDao.upsertAll(targets)
         preferences.update { state ->
             state.copy(
+                shieldEnabled = true,
                 blockYoutubeShorts = true,
                 blockFacebookReels = true,
                 blockInstagramReels = true,
@@ -239,6 +284,161 @@ class GuardRepository(
                 timestampMs = now
             )
         )
+    }
+
+    suspend fun startCalmMode(durationMs: Long, preventExit: Boolean): Result<Unit> {
+        val now = System.currentTimeMillis()
+        val existing = _snapshot.value.settings
+        if (GuardDecisionEngine.isCalmModeActive(existing, now) && existing.calmPreventExit && now + durationMs < existing.calmModeUntilMs) {
+            return Result.failure(IllegalStateException("Prevent Exit is active: cannot shorten Calm Mode."))
+        }
+        val untilMs = now + durationMs
+        val addedMins = (durationMs / LockPresetDuration.MINUTE_MS).toInt().coerceAtLeast(1)
+        preferences.update { state ->
+            state.copy(
+                calmModeActive = true,
+                calmModeUntilMs = maxOf(state.calmModeUntilMs, untilMs),
+                calmPreventExit = preventExit,
+                totalCalmSessions = if (!GuardDecisionEngine.isCalmModeActive(state, now)) {
+                    state.totalCalmSessions + 1
+                } else {
+                    state.totalCalmSessions
+                },
+                totalCalmMinutes = state.totalCalmMinutes + addedMins
+            )
+        }
+        eventDao.insert(
+            GuardEventEntity(
+                eventType = GuardEventType.CALM_MODE_STARTED,
+                title = "Calm Mode Started",
+                detail = "Active for ${GuardDecisionEngine.formatRemainingTime(untilMs, now)}" +
+                    if (preventExit) " • Exit Locked" else "",
+                countsAsWarning = false,
+                timestampMs = now
+            )
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun stopCalmMode(): CooldownActionResult {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value.settings
+        if (!GuardDecisionEngine.isCalmModeActive(current, now)) {
+            preferences.update { it.copy(calmModeActive = false, calmModeUntilMs = 0L) }
+            return CooldownActionResult.Completed("Calm Mode ended.")
+        }
+        if (current.calmPreventExit) {
+            return CooldownActionResult.Blocked(
+                "Prevent Exit is ON (${GuardDecisionEngine.formatRemainingTime(current.calmModeUntilMs, now)} left)"
+            )
+        }
+        preferences.update { it.copy(calmModeActive = false, calmModeUntilMs = 0L) }
+        return CooldownActionResult.Completed("Calm Mode ended.")
+    }
+
+    suspend fun setCalmPreventExit(enabled: Boolean): CooldownActionResult {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value.settings
+        if (!enabled && GuardDecisionEngine.isCalmModeActive(current, now) && current.calmPreventExit) {
+            return CooldownActionResult.Blocked(
+                "Locked until Calm Mode timer ends (${GuardDecisionEngine.formatRemainingTime(current.calmModeUntilMs, now)})"
+            )
+        }
+        preferences.update { it.copy(calmPreventExit = enabled) }
+        return CooldownActionResult.Completed(if (enabled) "Prevent Exit enabled." else "Prevent Exit disabled.")
+    }
+
+    suspend fun toggleCalmAllowedApp(packageName: String): CooldownActionResult {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value.settings
+        val isAllowed = packageName in current.calmAllowedPackages
+        if (!isAllowed && GuardDecisionEngine.isCalmModeActive(current, now) && current.calmPreventExit) {
+            return CooldownActionResult.Blocked("Cannot allow new apps while Calm Mode Prevent Exit is ON.")
+        }
+        preferences.update { state ->
+            val updated = if (packageName in state.calmAllowedPackages) {
+                state.calmAllowedPackages - packageName
+            } else {
+                state.calmAllowedPackages + packageName
+            }
+            state.copy(calmAllowedPackages = updated)
+        }
+        return CooldownActionResult.Completed("Allowed apps updated.")
+    }
+
+    suspend fun setCalmAllowedPackages(packages: Set<String>): CooldownActionResult {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value.settings
+        val addingNewApps = (packages - current.calmAllowedPackages).isNotEmpty()
+        if (addingNewApps && GuardDecisionEngine.isCalmModeActive(current, now) && current.calmPreventExit) {
+            return CooldownActionResult.Blocked("Cannot allow new apps while Calm Mode Prevent Exit is ON.")
+        }
+        preferences.update { state ->
+            state.copy(calmAllowedPackages = packages)
+        }
+        return CooldownActionResult.Completed("${packages.size} allowed apps saved.")
+    }
+
+    suspend fun clearExpiredCalmModeIfNeeded() {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value.settings
+        if (current.calmModeActive && current.calmModeUntilMs in 1..now) {
+            preferences.update { it.copy(calmModeActive = false, calmModeUntilMs = 0L) }
+        }
+    }
+
+    suspend fun checkInToday() {
+        val now = System.currentTimeMillis()
+        val todayKey = GuardDecisionEngine.currentDayKey(now)
+        preferences.update { state ->
+            val baseStart = if (state.streakStartMs == 0L) now else state.streakStartMs
+            val days = GuardDecisionEngine.computeStreakDays(baseStart, now)
+            state.copy(
+                streakStartMs = baseStart,
+                bestStreakDays = maxOf(state.bestStreakDays, days),
+                lastCheckInDayKey = todayKey
+            )
+        }
+    }
+
+    suspend fun resetStreak() {
+        val now = System.currentTimeMillis()
+        preferences.update { state ->
+            val days = GuardDecisionEngine.computeStreakDays(state.streakStartMs, now)
+            state.copy(
+                streakStartMs = now,
+                bestStreakDays = maxOf(state.bestStreakDays, days),
+                lastCheckInDayKey = GuardDecisionEngine.currentDayKey(now)
+            )
+        }
+    }
+
+    suspend fun updateAccountabilityPartner(name: String, contact: String) {
+        preferences.update { state ->
+            state.copy(
+                accountabilityPartnerName = name.trim(),
+                accountabilityPartnerContact = contact.trim()
+            )
+        }
+    }
+
+    suspend fun setThemeColor(color: AppThemeColor) {
+        preferences.update { it.copy(themeColor = color) }
+    }
+
+    suspend fun acceptTerms() {
+        preferences.update { it.copy(termsAccepted = true) }
+    }
+
+    suspend fun setPermissionsSkipped(skipped: Boolean) {
+        preferences.update { it.copy(permissionsSkipped = skipped) }
+    }
+
+    suspend fun setDnsFilterProfile(profile: DnsFilterProfile): CooldownActionResult {
+        return requestOrUpdateSetting(
+            settingKey = "dnsFilterProfile:${profile.name}",
+            label = "Change DNS Filter to ${profile.label}"
+        ) { it.copy(dnsFilterProfile = profile) }
     }
 
     suspend fun addWebRule(patternInput: String, ruleType: WebRuleType, category: String = "Custom"): Result<Unit> {
@@ -441,9 +641,12 @@ class GuardRepository(
             return CooldownActionResult.Blocked("Strict lock active")
         }
         val baseKey = key.substringBefore(":")
-        val intValue = key.substringAfter(":", "").toIntOrNull()
+        val strValue = key.substringAfter(":", "")
+        val intValue = strValue.toIntOrNull()
+        val longValue = strValue.toLongOrNull()
         preferences.update { state ->
             when (baseKey) {
+                "shieldEnabled" -> state.copy(shieldEnabled = false)
                 "blockYoutubeShorts" -> state.copy(blockYoutubeShorts = false)
                 "blockFacebookReels" -> state.copy(blockFacebookReels = false)
                 "blockInstagramReels" -> state.copy(blockInstagramReels = false)
@@ -452,10 +655,24 @@ class GuardRepository(
                 "antiSettingsView" -> state.copy(antiSettingsView = false)
                 "antiPowerRestart" -> state.copy(antiPowerRestart = false)
                 "autoBlockNewApps" -> state.copy(autoBlockNewApps = false)
+                "autoBlockNewBrowsers" -> state.copy(autoBlockNewBrowsers = false)
                 "reinstallMemoryLock" -> state.copy(reinstallMemoryLock = false)
                 "challengeLockEnabled" -> state.copy(challengeLockEnabled = false)
                 "scheduleEnabled" -> state.copy(scheduleEnabled = false)
                 "vpnFilterEnabled" -> state.copy(vpnFilterEnabled = false)
+                "dnsFilterProfile" -> runCatching { DnsFilterProfile.valueOf(strValue) }.getOrNull()?.let {
+                    state.copy(dnsFilterProfile = it)
+                } ?: state
+                "visualShieldEnabled" -> state.copy(visualShieldEnabled = false)
+                "visualShieldMode" -> runCatching { VisualShieldActionMode.valueOf(strValue) }.getOrNull()?.let {
+                    state.copy(visualShieldMode = it)
+                } ?: state
+                "visualSensitivity" -> runCatching { VisualSensitivity.valueOf(strValue) }.getOrNull()?.let {
+                    state.copy(visualSensitivity = it)
+                } ?: state
+                "visualScanIntervalMs" -> if (longValue != null) {
+                    state.copy(visualScanIntervalMs = longValue.coerceIn(700L, 4000L))
+                } else state
                 "settingChangeCooldownEnabled" -> state.copy(settingChangeCooldownEnabled = false)
                 "settingChangeCooldownMinutes" -> if (intValue != null) {
                     state.copy(settingChangeCooldownMinutes = intValue.coerceIn(1, 1440))
@@ -466,6 +683,8 @@ class GuardRepository(
                 "lockdownDurationMinutes" -> if (intValue != null) {
                     state.copy(lockdownDurationMinutes = intValue.coerceIn(1, 120))
                 } else state
+                "appLockEnabled" -> state.copy(appLockType = AppLockType.NONE, appLockHash = "")
+                "appLockOnBackground" -> state.copy(appLockOnBackground = false)
                 else -> state
             }
         }
@@ -473,7 +692,8 @@ class GuardRepository(
     }
 
     private fun isSettingWeakened(current: GuardSettingsState, proposed: GuardSettingsState): Boolean {
-        return (!proposed.blockYoutubeShorts && current.blockYoutubeShorts) ||
+        return (!proposed.shieldEnabled && current.shieldEnabled) ||
+            (!proposed.blockYoutubeShorts && current.blockYoutubeShorts) ||
             (!proposed.blockFacebookReels && current.blockFacebookReels) ||
             (!proposed.blockInstagramReels && current.blockInstagramReels) ||
             (!proposed.blockTiktok && current.blockTiktok) ||
@@ -481,15 +701,23 @@ class GuardRepository(
             (!proposed.antiSettingsView && current.antiSettingsView) ||
             (!proposed.antiPowerRestart && current.antiPowerRestart) ||
             (!proposed.autoBlockNewApps && current.autoBlockNewApps) ||
+            (!proposed.autoBlockNewBrowsers && current.autoBlockNewBrowsers) ||
             (!proposed.reinstallMemoryLock && current.reinstallMemoryLock) ||
             (!proposed.strictModeActive && current.strictModeActive) ||
             (!proposed.challengeLockEnabled && current.challengeLockEnabled) ||
             (!proposed.scheduleEnabled && current.scheduleEnabled) ||
             (!proposed.vpnFilterEnabled && current.vpnFilterEnabled) ||
+            (current.vpnFilterEnabled && proposed.dnsFilterProfile.ordinal > current.dnsFilterProfile.ordinal) ||
+            (!proposed.visualShieldEnabled && current.visualShieldEnabled) ||
+            (current.visualShieldEnabled && proposed.visualShieldMode.ordinal < current.visualShieldMode.ordinal) ||
+            (current.visualShieldEnabled && proposed.visualSensitivity.ordinal < current.visualSensitivity.ordinal) ||
+            (current.visualShieldEnabled && proposed.visualScanIntervalMs > current.visualScanIntervalMs) ||
             (!proposed.settingChangeCooldownEnabled && current.settingChangeCooldownEnabled) ||
             (current.settingChangeCooldownEnabled && proposed.settingChangeCooldownMinutes < current.settingChangeCooldownMinutes) ||
             (proposed.warningThreshold > current.warningThreshold) ||
-            (proposed.lockdownDurationMinutes < current.lockdownDurationMinutes)
+            (proposed.lockdownDurationMinutes < current.lockdownDurationMinutes) ||
+            (current.hasAppLock && !proposed.hasAppLock) ||
+            (current.hasAppLock && current.appLockOnBackground && !proposed.appLockOnBackground)
     }
 
     suspend fun setDarkModePreferred(dark: Boolean) {
@@ -498,6 +726,73 @@ class GuardRepository(
 
     suspend fun setVpnFilterEnabled(enabled: Boolean) {
         preferences.update { it.copy(vpnFilterEnabled = enabled) }
+    }
+
+    suspend fun setVisualShieldEnabled(enabled: Boolean) {
+        preferences.update { it.copy(visualShieldEnabled = enabled) }
+    }
+
+    suspend fun verifyAppLockSecret(candidate: String): Boolean = withContext(Dispatchers.Default) {
+        val current = _snapshot.value.settings
+        if (!current.hasAppLock) return@withContext true
+        AppLockCrypto.verifySecret(candidate, current.appLockHash)
+    }
+
+    suspend fun configureAppLock(
+        type: AppLockType,
+        newSecret: String,
+        currentSecret: String? = null,
+        lockOnBackground: Boolean = true
+    ): Result<Unit> {
+        if (type == AppLockType.NONE) {
+            return Result.failure(IllegalArgumentException("Choose 4-Digit PIN or Password."))
+        }
+        val validationError = AppLockCrypto.validateCredential(type, newSecret)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+        val current = _snapshot.value.settings
+        if (current.hasAppLock) {
+            val verified = withContext(Dispatchers.Default) {
+                !currentSecret.isNullOrEmpty() && AppLockCrypto.verifySecret(currentSecret, current.appLockHash)
+            }
+            if (!verified) {
+                return Result.failure(IllegalArgumentException("Current PIN or password is incorrect."))
+            }
+        }
+        val hashed = withContext(Dispatchers.Default) {
+            AppLockCrypto.hashSecret(newSecret)
+        }
+        preferences.update { state ->
+            state.copy(
+                appLockType = type,
+                appLockHash = hashed,
+                appLockOnBackground = lockOnBackground
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun disableAppLock(currentSecret: String): CooldownActionResult {
+        val current = _snapshot.value.settings
+        if (!current.hasAppLock) {
+            return CooldownActionResult.Completed("App Lock is already off.")
+        }
+        val verified = withContext(Dispatchers.Default) {
+            AppLockCrypto.verifySecret(currentSecret, current.appLockHash)
+        }
+        if (!verified) {
+            return CooldownActionResult.Blocked("Current PIN or password is incorrect.")
+        }
+        return requestOrUpdateSetting("appLockEnabled", "Disable App Lock") {
+            it.copy(appLockType = AppLockType.NONE, appLockHash = "")
+        }
+    }
+
+    suspend fun setAppLockOnBackground(enabled: Boolean): CooldownActionResult {
+        return requestOrUpdateSetting("appLockOnBackground", "Disable Lock On Background") {
+            it.copy(appLockOnBackground = enabled)
+        }
     }
 
     suspend fun recordInfractionAndCheckLockdown(
@@ -510,7 +805,7 @@ class GuardRepository(
         val now = System.currentTimeMillis()
         val dedupeKey = "${eventType.name}:${packageName ?: title}"
         val lastAt = lastWarningTimestampByKey[dedupeKey] ?: 0L
-        if (now - lastAt < 2_500L) {
+        if (now - lastAt < 1_200L) {
             return false
         }
         lastWarningTimestampByKey[dedupeKey] = now
@@ -595,14 +890,47 @@ class GuardRepository(
             }
         }
 
-        // 2. Auto-block newly installed apps if enabled during an active lock
-        val hasActiveCommitment = GuardDecisionEngine.isMasterLockActive(current.settings, now) ||
-            current.lockedApps.values.any { GuardDecisionEngine.isAppActivelyLocked(it, now) }
-        if (current.settings.autoBlockNewApps && hasActiveCommitment) {
-            val label = runCatching {
-                val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
-                context.packageManager.getApplicationLabel(appInfo).toString()
-            }.getOrDefault(packageName)
+        if (!current.settings.shieldEnabled) return
+
+        val label = runCatching {
+            val appInfo = context.packageManager.getApplicationInfo(packageName, 0)
+            context.packageManager.getApplicationLabel(appInfo).toString()
+        }.getOrDefault(packageName)
+
+        val isNewBrowser = isBrowserApplication(packageName, label)
+
+        // 2. Auto-block newly installed browser
+        if (current.settings.autoBlockNewBrowsers && isNewBrowser) {
+            val lockUntil = maxOf(
+                current.settings.masterLockUntilMs,
+                now + LockPresetDuration.DAY_MS * 7
+            )
+            lockedAppDao.upsert(
+                LockedAppEntity(
+                    packageName = packageName,
+                    appName = label,
+                    isLocked = true,
+                    lockedUntilMs = lockUntil,
+                    isStrictLocked = true,
+                    blockInstalledReinstall = true,
+                    createdAtMs = now
+                )
+            )
+            eventDao.insert(
+                GuardEventEntity(
+                    eventType = GuardEventType.NEW_APP_AUTO_BLOCKED,
+                    title = "New Browser Auto-Blocked",
+                    detail = "$label was installed and automatically blocked.",
+                    packageName = packageName,
+                    countsAsWarning = false,
+                    timestampMs = now
+                )
+            )
+            return
+        }
+
+        // 3. Auto-block any newly installed app
+        if (current.settings.autoBlockNewApps) {
             val lockUntil = maxOf(
                 current.settings.masterLockUntilMs,
                 current.lockedApps.values.maxOfOrNull { it.lockedUntilMs } ?: (now + LockPresetDuration.DAY_MS)
@@ -622,7 +950,7 @@ class GuardRepository(
                 GuardEventEntity(
                     eventType = GuardEventType.NEW_APP_AUTO_BLOCKED,
                     title = "New App Auto-Blocked",
-                    detail = "$label was installed during active lock and blocked automatically.",
+                    detail = "$label was installed and automatically blocked.",
                     packageName = packageName,
                     countsAsWarning = false,
                     timestampMs = now
@@ -631,12 +959,38 @@ class GuardRepository(
         }
     }
 
+    private fun isBrowserApplication(packageName: String, label: String): Boolean {
+        if (packageName in GuardDecisionEngine.BROWSER_PACKAGES) return true
+        if (label.contains("browser", ignoreCase = true)) return true
+        return runCatching {
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                `package` = packageName
+            }
+            context.packageManager.queryIntentActivities(browserIntent, PackageManager.MATCH_ALL).isNotEmpty()
+        }.getOrDefault(false)
+    }
+
     suspend fun clearExpiredLockdownIfNeeded() {
         val now = System.currentTimeMillis()
         val current = _snapshot.value.settings
         if (current.lockdownUntilMs in 1..now) {
             preferences.update { it.copy(lockdownUntilMs = 0L) }
         }
+    }
+
+    suspend fun loadDailyUsageSummaries(
+        usageAccessGranted: Boolean,
+        events: List<GuardEventEntity>,
+        installedApps: List<InstalledAppInfo>
+    ): List<DayUsageSummary> = withContext(Dispatchers.IO) {
+        UsageAnalyticsHelper.queryDailyUsageSummaries(
+            context = context,
+            usageAccessGranted = usageAccessGranted,
+            events = events,
+            installedApps = installedApps,
+            excludedPackages = setOf(context.packageName)
+        )
     }
 
     suspend fun clearLogs() {

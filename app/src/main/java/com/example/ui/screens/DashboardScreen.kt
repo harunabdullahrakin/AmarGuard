@@ -1,13 +1,15 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,32 +20,42 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.AppBlocking
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.VpnLock
-import androidx.compose.material.icons.outlined.AccessibilityNew
-import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.PublicOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,155 +66,138 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GuardDecisionEngine
+import com.example.data.GuardSettingsState
 import com.example.data.PendingChangeEntity
 import com.example.ui.GuardUiState
-import com.example.ui.components.DurationPickerDialog
 import com.example.ui.components.PendingChangesCard
-import com.example.ui.components.PermissionRowItem
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFamily
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     uiState: GuardUiState,
-    onRequestAccessibility: () -> Unit,
+    onToggleMasterShield: (Boolean) -> Unit,
     onRequestDeviceAdmin: () -> Unit,
-    onRequestOverlay: () -> Unit,
-    onToggleVpn: (Boolean) -> Unit,
-    onRequestNotifications: () -> Unit,
-    onEngageUrgeShield: (Long) -> Unit,
-    onInstantCooldown: () -> Unit,
-    onUpdateWarningThreshold: (Int) -> Unit,
-    onUpdateLockdownMinutes: (Int) -> Unit,
+    onUpdateSetting: (settingKey: String, label: String, transform: (GuardSettingsState) -> GuardSettingsState) -> Unit,
+    onCheckInStreak: () -> Unit,
+    onResetStreak: () -> Unit,
+    onSaveAccountabilityPartner: (name: String, contact: String) -> Unit,
+    onOpenAdvancedSettings: () -> Unit,
     onConfirmPendingChange: (PendingChangeEntity) -> Unit,
     onCancelPendingChange: (String) -> Unit,
-    onOpenAppLocker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showUrgeDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var showPartnerDialog by remember { mutableStateOf(false) }
+    var showResetStreakDialog by remember { mutableStateOf(false) }
+    var expandAffirmationCard by remember { mutableStateOf(false) }
+    var affirmationOffset by remember { mutableIntStateOf(0) }
+
+    val shieldOn = uiState.settings.shieldEnabled
+    val streakDays = GuardDecisionEngine.computeStreakDays(uiState.settings.streakStartMs, uiState.nowMs)
+    val streakFormatted = GuardDecisionEngine.formatStreakDuration(uiState.settings.streakStartMs, uiState.nowMs)
+    val bestDays = maxOf(uiState.settings.bestStreakDays, streakDays)
+    val todayKey = GuardDecisionEngine.currentDayKey(uiState.nowMs)
+    val checkedInToday = uiState.settings.lastCheckInDayKey == todayKey
+    val currentAffirmation = GuardDecisionEngine.affirmationForToday(uiState.nowMs, affirmationOffset)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Cartoonish Mascot Logo + Big ON/OFF Button + "SelfGuard is switched ON/OFF"
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(26.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_guard_hero_1796761353311),
-                        contentDescription = "SelfGuard digital fortress banner",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(196.dp),
-                        contentScale = ContentScale.Crop
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(196.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color(0x99090D16),
-                                        Color(0xE6090D16)
-                                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = if (shieldOn) 0.18f else 0.04f),
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
                                 )
                             )
-                    )
+                        )
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            StatusPill(
-                                label = if (uiState.permissions.coreShieldsReady) "SHIELD ARMED" else "SETUP NEEDED",
-                                active = uiState.permissions.coreShieldsReady,
-                                isWarning = !uiState.permissions.coreShieldsReady
-                            )
-                            Text(
-                                text = "${uiState.permissions.grantedCount}/5 PERMS",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFFCBD5E1)
-                            )
-                        }
-
-                        Text(
-                            text = if (uiState.isMasterLocked) "Strict Mode Active" else "SelfGuard",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Text(
-                            text = if (uiState.isMasterLocked) {
-                                GuardDecisionEngine.formatRemainingTime(uiState.settings.masterLockUntilMs, uiState.nowMs)
-                            } else {
-                                "${uiState.activeLockedAppCount} locked • ${uiState.settings.totalBlocksCount} blocks"
-                            },
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = if (uiState.isMasterLocked) JetBrainsMonoFamily else MaterialTheme.typography.bodyMedium.fontFamily
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            border = BorderStroke(
+                                width = 3.dp,
+                                color = if (shieldOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                             ),
-                            color = Color(0xFF8EF8CE)
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier.size(124.dp)
                         ) {
-                            Button(
-                                onClick = { showUrgeDialog = true },
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
+                                contentDescription = "SelfGuard mascot logo",
+                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("engage_urge_shield_button"),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Bolt,
-                                    contentDescription = "Urge shield",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Urge Shield")
-                            }
-
-                            OutlinedButton(
-                                onClick = onOpenAppLocker,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("quick_lock_apps_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, Color(0xFF475569)),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = "Lock apps",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Lock Apps")
-                            }
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                            )
                         }
+
+                        Button(
+                            onClick = { onToggleMasterShield(!shieldOn) },
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("master_shield_toggle_button"),
+                            shape = RoundedCornerShape(100.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (shieldOn) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.errorContainer
+                                },
+                                contentColor = if (shieldOn) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                }
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (shieldOn) Icons.Filled.Lock else Icons.Filled.PowerSettingsNew,
+                                contentDescription = if (shieldOn) "Shield ON" else "Shield OFF",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (shieldOn) "ON" else "OFF",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
+                        Text(
+                            text = if (shieldOn) "SelfGuard is switched ON" else "SelfGuard is switched OFF",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (shieldOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.testTag("shield_status_label")
+                        )
                     }
                 }
             }
@@ -219,9 +214,15 @@ fun DashboardScreen(
             }
         }
 
+        // 2. Clean Streak Card
         item {
-            val warningProgress = (uiState.settings.warningCount.toFloat() /
-                uiState.settings.warningThreshold.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            val milestoneTarget = when {
+                streakDays < 7 -> 7
+                streakDays < 30 -> 30
+                streakDays < 90 -> 90
+                else -> 365
+            }
+            val streakProgress = (streakDays.toFloat() / milestoneTarget.toFloat()).coerceIn(0.04f, 1f)
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -230,224 +231,421 @@ fun DashboardScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.WarningAmber,
-                                contentDescription = "Warning system",
-                                tint = MaterialTheme.colorScheme.tertiary
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Warning Auto-Lock",
-                                style = MaterialTheme.typography.titleLarge
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(42.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.LocalFireDepartment,
+                                        contentDescription = "Clean streak",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "Clean Streak",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = streakFormatted,
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("home_streak_value")
+                                )
+                            }
                         }
-                        StatusPill(
-                            label = "${uiState.settings.warningCount}/${uiState.settings.warningThreshold}",
-                            active = uiState.settings.warningCount == 0,
-                            isWarning = uiState.settings.warningCount > 0
-                        )
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            StatusPill(label = "BEST ${bestDays}D", active = bestDays > 0)
+                            TextButton(
+                                onClick = { showResetStreakDialog = true },
+                                modifier = Modifier.testTag("reset_streak_button")
+                            ) {
+                                Text("Reset", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
 
                     LinearProgressIndicator(
-                        progress = { warningProgress },
+                        progress = { streakProgress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(10.dp)
+                            .height(8.dp)
                             .clip(RoundedCornerShape(100.dp)),
-                        color = if (uiState.settings.warningCount >= uiState.settings.warningThreshold - 1) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.tertiary
-                        },
+                        color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                     )
 
-                    Text(text = "Warning Limit", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf(2, 3, 5, 7, 10).forEach { limit ->
-                            FilterChip(
-                                selected = uiState.settings.warningThreshold == limit,
-                                onClick = { onUpdateWarningThreshold(limit) },
-                                label = { Text("$limit") },
-                                modifier = Modifier.testTag("warn_limit_$limit")
-                            )
-                        }
-                    }
-
-                    Text(text = "Lockdown Duration", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(1, 3, 5, 10, 15).forEach { mins ->
-                            FilterChip(
-                                selected = uiState.settings.lockdownDurationMinutes == mins,
-                                onClick = { onUpdateLockdownMinutes(mins) },
-                                label = { Text("${mins}m") },
-                                modifier = Modifier.testTag("lockdown_mins_$mins")
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onInstantCooldown,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("instant_cooldown_button"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Timer,
-                            contentDescription = "Instant phone lock",
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = "Day ${streakDays + 1} • Goal ${milestoneTarget}d",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Lock Phone (${uiState.settings.lockdownDurationMinutes}m)")
+                        OutlinedButton(
+                            onClick = onCheckInStreak,
+                            enabled = !checkedInToday,
+                            modifier = Modifier
+                                .height(40.dp)
+                                .testTag("streak_checkin_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (checkedInToday) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Checked in",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Checked In")
+                            } else {
+                                Text("Check In")
+                            }
+                        }
                     }
                 }
             }
         }
 
+        // 3. Separate Section Card for Core Self-Guard Features
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.Security,
-                            contentDescription = "System permissions",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "Permissions", style = MaterialTheme.typography.titleLarge)
-                    }
-
-                    PermissionRowItem(
-                        title = "Accessibility Shield",
-                        icon = Icons.Outlined.AccessibilityNew,
-                        granted = uiState.permissions.accessibilityEnabled,
-                        tag = "perm_accessibility_row",
-                        onClick = onRequestAccessibility
-                    )
-
-                    PermissionRowItem(
-                        title = "App Overlay Priority 1",
-                        icon = Icons.Filled.Layers,
-                        granted = uiState.permissions.overlayEnabled,
-                        tag = "perm_overlay_row",
-                        onClick = onRequestOverlay
-                    )
-
-                    PermissionRowItem(
-                        title = "Device Admin",
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    val preventUninstallOn = uiState.permissions.deviceAdminEnabled && uiState.settings.antiSettingsView
+                    QuickFeatureSwitchRow(
+                        title = "Prevent Uninstall",
                         icon = Icons.Filled.AdminPanelSettings,
-                        granted = uiState.permissions.deviceAdminEnabled,
-                        tag = "perm_admin_row",
-                        onClick = onRequestDeviceAdmin
+                        checked = preventUninstallOn,
+                        tag = "home_toggle_prevent_uninstall",
+                        onCheckedChange = { enable ->
+                            if (enable && !uiState.permissions.deviceAdminEnabled) {
+                                onRequestDeviceAdmin()
+                            } else {
+                                onUpdateSetting("antiSettingsView", "Disable Prevent Uninstall") {
+                                    it.copy(antiSettingsView = enable)
+                                }
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    QuickFeatureSwitchRow(
+                        title = "Block Newly Installed App",
+                        icon = Icons.Filled.AppBlocking,
+                        checked = uiState.settings.autoBlockNewApps,
+                        tag = "home_toggle_block_new_app",
+                        onCheckedChange = { enable ->
+                            onUpdateSetting("autoBlockNewApps", "Disable Auto-Block New App") {
+                                it.copy(autoBlockNewApps = enable)
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    QuickFeatureSwitchRow(
+                        title = "Block Newly Installed Browser",
+                        icon = Icons.Filled.PublicOff,
+                        checked = uiState.settings.autoBlockNewBrowsers,
+                        tag = "home_toggle_block_new_browser",
+                        onCheckedChange = { enable ->
+                            onUpdateSetting("autoBlockNewBrowsers", "Disable Auto-Block New Browser") {
+                                it.copy(autoBlockNewBrowsers = enable)
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    val partnerConfigured = uiState.settings.accountabilityPartnerName.isNotBlank()
+                    QuickFeatureActionRow(
+                        title = "Accountability Partner",
+                        badgeText = if (partnerConfigured) uiState.settings.accountabilityPartnerName else "Set",
+                        badgeActive = partnerConfigured,
+                        icon = Icons.Filled.People,
+                        tag = "home_accountability_partner",
+                        onClick = { showPartnerDialog = true }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    QuickFeatureSwitchRow(
+                        title = "Daily Affirmations",
+                        icon = Icons.Filled.Favorite,
+                        checked = uiState.settings.dailyAffirmationsEnabled,
+                        tag = "home_toggle_daily_affirmations",
+                        onCheckedChange = { enable ->
+                            onUpdateSetting("dailyAffirmationsEnabled", "Toggle Daily Affirmations") {
+                                it.copy(dailyAffirmationsEnabled = enable)
+                            }
+                            if (enable) expandAffirmationCard = true
+                        },
+                        onRowClick = { expandAffirmationCard = !expandAffirmationCard }
                     )
 
-                    PermissionRowItem(
-                        title = "DNS & IP VPN Shield",
-                        icon = Icons.Filled.VpnLock,
-                        granted = uiState.settings.vpnFilterEnabled && uiState.permissions.vpnPrepared,
-                        tag = "perm_vpn_row",
-                        onClick = { onToggleVpn(!uiState.settings.vpnFilterEnabled) }
-                    )
-
-                    PermissionRowItem(
-                        title = "Guard Notifications",
-                        icon = Icons.Filled.NotificationsActive,
-                        granted = uiState.permissions.notificationsGranted,
-                        tag = "perm_notifications_row",
-                        onClick = onRequestNotifications
-                    )
+                    AnimatedVisibility(visible = uiState.settings.dailyAffirmationsEnabled || expandAffirmationCard) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "\"$currentAffirmation\"",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { affirmationOffset++ },
+                                    modifier = Modifier.testTag("next_affirmation_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Next affirmation",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
+        // 4. Button to Advanced Settings
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            OutlinedButton(
+                onClick = onOpenAdvancedSettings,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("open_advanced_settings_button"),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                MetricTile(
-                    label = "Total Blocks",
-                    value = uiState.settings.totalBlocksCount.toString(),
-                    icon = Icons.Filled.Shield,
-                    modifier = Modifier.weight(1f)
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = "Advanced settings",
+                    modifier = Modifier.size(20.dp)
                 )
-                MetricTile(
-                    label = "Lockdowns",
-                    value = uiState.settings.totalLockdownsTriggered.toString(),
-                    icon = Icons.Filled.Lock,
-                    modifier = Modifier.weight(1f)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Advanced Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = "Go to Advanced Settings"
                 )
             }
         }
     }
 
-    if (showUrgeDialog) {
-        DurationPickerDialog(
-            title = "Engage Urge Shield",
-            showStrictOptions = false,
-            confirmLabel = "Engage Lock",
-            onDismiss = { showUrgeDialog = false },
-            onConfirm = { durationMs, _, _, _ ->
-                showUrgeDialog = false
-                onEngageUrgeShield(durationMs)
+    if (showPartnerDialog) {
+        var nameInput by remember { mutableStateOf(uiState.settings.accountabilityPartnerName) }
+        var contactInput by remember { mutableStateOf(uiState.settings.accountabilityPartnerContact) }
+        AlertDialog(
+            onDismissRequest = { showPartnerDialog = false },
+            title = { Text("Accountability Partner") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Partner Name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("partner_name_input")
+                    )
+                    OutlinedTextField(
+                        value = contactInput,
+                        onValueChange = { contactInput = it },
+                        label = { Text("Phone or Email") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("partner_contact_input")
+                    )
+                    if (nameInput.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val msg = "SelfGuard Check-In with ${nameInput.trim()}: Current Clean Streak is $streakFormatted (Best ${bestDays}d). Staying committed!"
+                                val contact = contactInput.trim()
+                                val intent = if (contact.contains("@")) {
+                                    Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$contact")).apply {
+                                        putExtra(Intent.EXTRA_SUBJECT, "SelfGuard Check-In")
+                                        putExtra(Intent.EXTRA_TEXT, msg)
+                                    }
+                                } else {
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, msg)
+                                    }
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(intent, "Notify Partner")) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("notify_partner_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Send,
+                                contentDescription = "Send check-in",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Send Streak Check-In")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveAccountabilityPartner(nameInput, contactInput)
+                        showPartnerDialog = false
+                    },
+                    modifier = Modifier.testTag("save_partner_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPartnerDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showResetStreakDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetStreakDialog = false },
+            title = { Text("Reset Clean Streak?") },
+            text = { Text("Your best streak (${bestDays}d) is kept safe.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetStreakDialog = false
+                        onResetStreak()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_reset_streak")
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetStreakDialog = false }) { Text("Cancel") }
             }
         )
     }
 }
 
 @Composable
-private fun MetricTile(
-    label: String,
-    value: String,
+private fun QuickFeatureSwitchRow(
+    title: String,
     icon: ImageVector,
-    modifier: Modifier = Modifier
+    checked: Boolean,
+    tag: String,
+    onCheckedChange: (Boolean) -> Unit,
+    onRowClick: (() -> Unit)? = null
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable { onRowClick?.invoke() ?: onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(imageVector = icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary)
-            Column {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(tag)
+        )
+    }
+}
+
+@Composable
+private fun QuickFeatureActionRow(
+    title: String,
+    badgeText: String,
+    badgeActive: Boolean,
+    icon: ImageVector,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = title,
+            tint = if (badgeActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.weight(1f)
+        )
+        StatusPill(label = badgeText, active = badgeActive)
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

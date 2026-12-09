@@ -98,7 +98,7 @@ interface PendingChangeDao {
 
 @Dao
 interface GuardEventDao {
-    @Query("SELECT * FROM guard_events ORDER BY timestampMs DESC LIMIT 120")
+    @Query("SELECT * FROM guard_events ORDER BY timestampMs DESC LIMIT 1000")
     fun observeRecent(): Flow<List<GuardEventEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

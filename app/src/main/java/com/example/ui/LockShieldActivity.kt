@@ -67,7 +67,11 @@ class LockShieldActivity : ComponentActivity() {
         })
 
         setContent {
-            SelfGuardTheme(darkTheme = true) {
+            val currentSettings = SelfGuardApplication.instance.repository.snapshot.value.settings
+            SelfGuardTheme(
+                darkTheme = currentSettings.darkModePreferred,
+                themeColor = currentSettings.themeColor
+            ) {
                 LockShieldScreen(
                     title = title,
                     subtitle = subtitle,
@@ -143,8 +147,8 @@ private fun LockShieldScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_lockdown_crest_1796761351780),
-                        contentDescription = "SelfGuard lockdown crest",
+                        painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
+                        contentDescription = "SelfGuard logo",
                         modifier = Modifier
                             .size(112.dp)
                             .clip(RoundedCornerShape(24.dp)),

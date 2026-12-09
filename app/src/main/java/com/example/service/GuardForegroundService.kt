@@ -63,6 +63,12 @@ class GuardForegroundService : Service() {
                     app.overlayManager.forceClearAll()
                 }
 
+                if (snapshot.settings.calmModeActive && snapshot.settings.calmModeUntilMs in 1..now) {
+                    app.repository.clearExpiredCalmModeIfNeeded()
+                }
+
+                GuardWidgetUpdater.updateAllWidgets(this@GuardForegroundService)
+
                 val dueChanges = app.repository.getDueUnnotifiedPendingChanges(now)
                 for (item in dueChanges) {
                     app.repository.markPendingChangeNotified(item.id)
@@ -128,6 +134,23 @@ class GuardForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(pending)
             .build()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val restartIntent = Intent(applicationContext, GuardForegroundService::class.java)
+        val pending = PendingIntent.getService(
+            applicationContext,
+            1001,
+            restartIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+        )
+        val am = getSystemService(android.app.AlarmManager::class.java)
+        am?.set(
+            android.app.AlarmManager.ELAPSED_REALTIME,
+            android.os.SystemClock.elapsedRealtime() + 500L,
+            pending
+        )
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

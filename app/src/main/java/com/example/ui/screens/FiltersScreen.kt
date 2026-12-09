@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PublicOff
+import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material3.Button
@@ -45,8 +46,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BlockedWebRuleEntity
+import com.example.data.DnsFilterProfile
 import com.example.data.GuardSettingsState
 import com.example.data.PendingChangeEntity
+import com.example.data.VisualSensitivity
+import com.example.data.VisualShieldActionMode
 import com.example.data.WebRuleType
 import com.example.ui.GuardUiState
 import com.example.ui.components.PendingChangesCard
@@ -60,6 +64,8 @@ fun FiltersScreen(
     uiState: GuardUiState,
     onUpdateSetting: (settingKey: String, label: String, transform: (GuardSettingsState) -> GuardSettingsState) -> Unit,
     onToggleVpn: (Boolean) -> Unit,
+    onSelectDnsProfile: (DnsFilterProfile) -> Unit,
+    onToggleVisualShield: (Boolean) -> Unit,
     onAddWebRule: (String, WebRuleType) -> Unit,
     onToggleWebRule: (BlockedWebRuleEntity) -> Unit,
     onDeleteWebRule: (BlockedWebRuleEntity) -> Unit,
@@ -83,6 +89,139 @@ fun FiltersScreen(
                     onConfirmReady = onConfirmPendingChange,
                     onCancel = onCancelPendingChange
                 )
+            }
+        }
+
+        // Optional Always-On Visual Nudity & Semi-Nude Screen Shield
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RemoveRedEye,
+                                contentDescription = "Visual screen shield",
+                                tint = if (uiState.isVisualCaptureRunning) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Visual Screen Shield",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                StatusPill(
+                                    label = when {
+                                        uiState.isVisualCaptureRunning -> "ALWAYS-ON SCANNING"
+                                        uiState.settings.visualShieldEnabled -> "PAUSED • TAP TO RESUME"
+                                        else -> "OPTIONAL"
+                                    },
+                                    active = uiState.isVisualCaptureRunning,
+                                    isWarning = uiState.settings.visualShieldEnabled && !uiState.isVisualCaptureRunning
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = uiState.isVisualCaptureRunning,
+                            onCheckedChange = onToggleVisualShield,
+                            modifier = Modifier.testTag("toggle_visual_shield")
+                        )
+                    }
+
+                    Text("Action", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = uiState.settings.visualShieldMode == VisualShieldActionMode.BLUR_ONLY,
+                            onClick = {
+                                onUpdateSetting("visualShieldMode:${VisualShieldActionMode.BLUR_ONLY.name}", "Set Visual Mode: Blur") {
+                                    it.copy(visualShieldMode = VisualShieldActionMode.BLUR_ONLY)
+                                }
+                            },
+                            label = { Text("Blur Only") },
+                            modifier = Modifier.testTag("visual_mode_blur")
+                        )
+                        FilterChip(
+                            selected = uiState.settings.visualShieldMode == VisualShieldActionMode.BLUR_AND_BLOCK,
+                            onClick = {
+                                onUpdateSetting("visualShieldMode:${VisualShieldActionMode.BLUR_AND_BLOCK.name}", "Set Visual Mode: Blur + Block") {
+                                    it.copy(visualShieldMode = VisualShieldActionMode.BLUR_AND_BLOCK)
+                                }
+                            },
+                            label = { Text("Blur + Block") },
+                            modifier = Modifier.testTag("visual_mode_blur_block")
+                        )
+                        FilterChip(
+                            selected = uiState.settings.visualShieldMode == VisualShieldActionMode.BLOCK_ALL,
+                            onClick = {
+                                onUpdateSetting("visualShieldMode:${VisualShieldActionMode.BLOCK_ALL.name}", "Set Visual Mode: Block All") {
+                                    it.copy(visualShieldMode = VisualShieldActionMode.BLOCK_ALL)
+                                }
+                            },
+                            label = { Text("Block All") },
+                            modifier = Modifier.testTag("visual_mode_block_all")
+                        )
+                    }
+
+                    Text("Sensitivity", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VisualSensitivity.entries.forEach { level ->
+                            FilterChip(
+                                selected = uiState.settings.visualSensitivity == level,
+                                onClick = {
+                                    onUpdateSetting("visualSensitivity:${level.name}", "Set Visual Sensitivity: ${level.name}") {
+                                        it.copy(visualSensitivity = level)
+                                    }
+                                },
+                                label = { Text(level.name.lowercase().replaceFirstChar(Char::uppercase)) },
+                                modifier = Modifier.testTag("visual_sens_${level.name.lowercase()}")
+                            )
+                        }
+                        FilterChip(
+                            selected = uiState.settings.visualScanIntervalMs == 1000L,
+                            onClick = {
+                                onUpdateSetting("visualScanIntervalMs:1000", "Set Scan Interval: 1s") {
+                                    it.copy(visualScanIntervalMs = 1000L)
+                                }
+                            },
+                            label = { Text("1s Scan") },
+                            modifier = Modifier.testTag("visual_interval_1s")
+                        )
+                        FilterChip(
+                            selected = uiState.settings.visualScanIntervalMs == 2000L,
+                            onClick = {
+                                onUpdateSetting("visualScanIntervalMs:2000", "Set Scan Interval: 2s Saver") {
+                                    it.copy(visualScanIntervalMs = 2000L)
+                                }
+                            },
+                            label = { Text("2s Saver") },
+                            modifier = Modifier.testTag("visual_interval_2s")
+                        )
+                    }
+                }
             }
         }
 
@@ -187,6 +326,69 @@ fun FiltersScreen(
                 tag = "toggle_vpn_shield",
                 onCheckedChange = onToggleVpn
             )
+        }
+
+        item {
+            val activeDns = uiState.settings.dnsFilterProfile
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "DNS Protection Provider",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        StatusPill(
+                            label = if (activeDns == DnsFilterProfile.CLEANBROWSING_FAMILY) "DEFAULT" else activeDns.shortLabel,
+                            active = activeDns != DnsFilterProfile.GOOGLE_STANDARD
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        DnsFilterProfile.entries.forEach { profile ->
+                            FilterChip(
+                                selected = activeDns == profile,
+                                onClick = { onSelectDnsProfile(profile) },
+                                label = {
+                                    Text(
+                                        if (profile == DnsFilterProfile.CLEANBROWSING_FAMILY) {
+                                            "CleanBrowsing Family"
+                                        } else {
+                                            profile.label
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.testTag("dns_profile_${profile.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = activeDns.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Primary ${activeDns.primaryIp} • Fallback ${activeDns.fallbackIps.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
 
         item {

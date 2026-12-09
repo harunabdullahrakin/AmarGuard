@@ -34,10 +34,15 @@ class GuardVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopVpn()
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopVpn(updatePreference = true)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_RESTART -> {
+                stopVpn(updatePreference = false)
+            }
         }
         startForeground(NOTIFICATION_ID, buildNotification())
         startVpnLoop()
@@ -136,7 +141,12 @@ class GuardVpnService : VpnService() {
                             }
                             buildNxDomainResponse(packet, dnsOffset, dnsLength)
                         } else {
-                            forwardDnsToUpstream(packet, dnsOffset, dnsLength)
+                            forwardDnsToUpstream(
+                                buf = packet,
+                                offset = dnsOffset,
+                                length = dnsLength,
+                                upstreamIps = snapshot.settings.dnsFilterProfile.resolveUpstreamChain()
+                            )
                         }
 
                         if (dnsResponse != null) {
@@ -181,20 +191,31 @@ class GuardVpnService : VpnService() {
         return resp
     }
 
-    private fun forwardDnsToUpstream(buf: ByteArray, offset: Int, length: Int): ByteArray? {
-        return runCatching {
-            val socket = DatagramSocket()
-            protect(socket)
-            socket.soTimeout = 2500
-            val queryBytes = buf.copyOfRange(offset, offset + length)
-            val upstream = InetAddress.getByName(UPSTREAM_DNS_IP)
-            socket.send(DatagramPacket(queryBytes, queryBytes.size, upstream, 53))
-            val recvBuf = ByteArray(2048)
-            val recvPacket = DatagramPacket(recvBuf, recvBuf.size)
-            socket.receive(recvPacket)
-            socket.close()
-            recvBuf.copyOfRange(0, recvPacket.length)
-        }.getOrNull()
+    private fun forwardDnsToUpstream(
+        buf: ByteArray,
+        offset: Int,
+        length: Int,
+        upstreamIps: List<String>
+    ): ByteArray? {
+        val queryBytes = buf.copyOfRange(offset, offset + length)
+        for (ip in upstreamIps) {
+            val response = runCatching {
+                DatagramSocket().use { socket ->
+                    protect(socket)
+                    socket.soTimeout = 1850
+                    val upstream = InetAddress.getByName(ip)
+                    socket.send(DatagramPacket(queryBytes, queryBytes.size, upstream, 53))
+                    val recvBuf = ByteArray(2048)
+                    val recvPacket = DatagramPacket(recvBuf, recvBuf.size)
+                    socket.receive(recvPacket)
+                    recvBuf.copyOfRange(0, recvPacket.length)
+                }
+            }.getOrNull()
+            if (response != null && response.isNotEmpty()) {
+                return response
+            }
+        }
+        return null
     }
 
     private fun buildIpv4UdpReplyPacket(
@@ -291,6 +312,9 @@ class GuardVpnService : VpnService() {
     }
 
     private fun buildNotification(): Notification {
+        val profile = runCatching {
+            SelfGuardApplication.instance.repository.snapshot.value.settings.dnsFilterProfile.label
+        }.getOrDefault("CleanBrowsing Family")
         val intent = Intent(this, MainActivity::class.java)
         val pending = PendingIntent.getActivity(
             this,
@@ -301,25 +325,27 @@ class GuardVpnService : VpnService() {
         return NotificationCompat.Builder(this, SelfGuardApplication.CHANNEL_GUARD_STATUS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("SelfGuard DNS & IP Shield")
-            .setContentText("Local website & IP blocker is actively filtering.")
+            .setContentText("Active filter: $profile")
             .setOngoing(true)
             .setContentIntent(pending)
             .build()
     }
 
-    private fun stopVpn() {
+    private fun stopVpn(updatePreference: Boolean) {
         running = false
         workerThread?.interrupt()
         workerThread = null
         runCatching { vpnInterface?.close() }
         vpnInterface = null
-        serviceScope.launch {
-            SelfGuardApplication.instance.repository.setVpnFilterEnabled(false)
+        if (updatePreference) {
+            serviceScope.launch {
+                SelfGuardApplication.instance.repository.setVpnFilterEnabled(false)
+            }
         }
     }
 
     override fun onDestroy() {
-        stopVpn()
+        stopVpn(updatePreference = false)
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -328,12 +354,23 @@ class GuardVpnService : VpnService() {
         private const val NOTIFICATION_ID = 2002
         private const val VIRTUAL_TUN_IP = "10.10.10.2"
         private const val VIRTUAL_DNS_IP = "10.10.10.10"
-        private const val UPSTREAM_DNS_IP = "8.8.8.8"
         const val ACTION_START = "com.example.action.VPN_START"
+        const val ACTION_RESTART = "com.example.action.VPN_RESTART"
         const val ACTION_STOP = "com.example.action.VPN_STOP"
 
         fun start(context: Context) {
             val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_START }
+            runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
+        }
+
+        fun restart(context: Context) {
+            val intent = Intent(context, GuardVpnService::class.java).apply { action = ACTION_RESTART }
             runCatching {
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)

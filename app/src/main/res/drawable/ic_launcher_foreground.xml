@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_selfguard_emblem_1796761352792"
+        android:drawable="@drawable/ic_selfguard_app_icon"
         android:gravity="center" />
 </layer-list>

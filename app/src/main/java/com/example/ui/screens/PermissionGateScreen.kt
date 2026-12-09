@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Security
@@ -31,6 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,11 +56,13 @@ fun PermissionGateScreen(
     onRequestDeviceAdmin: () -> Unit,
     onRequestOverlay: () -> Unit,
     onRequestAccessibility: () -> Unit,
+    onRequestBatteryUnrestricted: () -> Unit,
     onRequestVpn: () -> Unit,
     onRequestNotifications: () -> Unit,
+    onSkipPermissions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val totalSteps = 5
+    val totalSteps = 6
     val granted = permissions.grantedCount
     val progress = (granted.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
 
@@ -66,8 +70,9 @@ fun PermissionGateScreen(
         !permissions.deviceAdminEnabled -> "1. Grant Device Admin" to onRequestDeviceAdmin
         !permissions.overlayEnabled -> "2. Grant App Overlay" to onRequestOverlay
         !permissions.accessibilityEnabled -> "3. Enable Accessibility" to onRequestAccessibility
-        !permissions.vpnPrepared -> "4. Allow DNS & IP VPN" to onRequestVpn
-        else -> "5. Allow Notifications" to onRequestNotifications
+        !permissions.batteryUnrestricted -> "4. Allow Unrestricted Battery" to onRequestBatteryUnrestricted
+        !permissions.vpnPrepared -> "5. Allow DNS & IP VPN" to onRequestVpn
+        else -> "6. Allow Notifications" to onRequestNotifications
     }
 
     Scaffold(
@@ -106,10 +111,10 @@ fun PermissionGateScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Image(
-                                        painter = painterResource(id = R.drawable.img_lockdown_crest_1796761351780),
-                                        contentDescription = "SelfGuard shield setup",
+                                        painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
+                                        contentDescription = "SelfGuard mascot logo",
                                         modifier = Modifier
-                                            .size(46.dp)
+                                            .size(48.dp)
                                             .clip(RoundedCornerShape(14.dp)),
                                         contentScale = ContentScale.Crop
                                     )
@@ -160,6 +165,20 @@ fun PermissionGateScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(text = nextAction.first, style = MaterialTheme.typography.labelLarge)
                             }
+
+                            OutlinedButton(
+                                onClick = onSkipPermissions,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("skip_permissions_button"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Text(
+                                    text = "Skip for now",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
                     }
                 }
@@ -205,7 +224,17 @@ fun PermissionGateScreen(
 
                 item {
                     PermissionRowItem(
-                        title = "4. DNS & IP VPN Shield",
+                        title = "4. Unrestricted Battery",
+                        icon = Icons.Filled.BatteryChargingFull,
+                        granted = permissions.batteryUnrestricted,
+                        tag = "gate_perm_battery",
+                        onClick = onRequestBatteryUnrestricted
+                    )
+                }
+
+                item {
+                    PermissionRowItem(
+                        title = "5. DNS & IP VPN Shield",
                         icon = Icons.Filled.VpnLock,
                         granted = permissions.vpnPrepared,
                         tag = "gate_perm_vpn",
@@ -215,7 +244,7 @@ fun PermissionGateScreen(
 
                 item {
                     PermissionRowItem(
-                        title = "5. Notifications",
+                        title = "6. Notifications",
                         icon = Icons.Filled.NotificationsActive,
                         granted = permissions.notificationsGranted,
                         tag = "gate_perm_notifications",

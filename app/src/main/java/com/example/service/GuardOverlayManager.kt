@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,9 +15,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.example.SelfGuardApplication
+import com.example.R
 import com.example.data.GuardDecisionEngine
 import com.example.ui.LockShieldActivity
 
@@ -25,8 +27,14 @@ class GuardOverlayManager(private val context: Context) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var currentOverlayView: View? = null
+    private var currentOverlayKey: String? = null
+    private var currentWarningView: TextView? = null
+    private val activeBlurViews = ArrayList<View>()
     private var countdownRunnable: Runnable? = null
     private var isLockdownMode: Boolean = false
+
+    val isBlockOverlayShowing: Boolean
+        get() = currentOverlayView != null
 
     fun showBlockOverlay(
         title: String,
@@ -44,52 +52,68 @@ class GuardOverlayManager(private val context: Context) {
                 launchFallbackActivity(title, subtitle, lockedUntilMs, isLockdown = false)
                 return@post
             }
+
+            val warningSummary = "Warnings: $warningCount / $warningThreshold before auto phone lock"
+            if (!isLockdownMode && currentOverlayView != null && currentOverlayKey == title) {
+                currentWarningView?.text = warningSummary
+                return@post
+            }
+
+            clearBlurPatchesInternal()
             removeCurrentViewInternal()
             isLockdownMode = false
+            currentOverlayKey = title
 
             val container = createOverlayLayout(
                 badgeText = "SELFGUARD OVERLAY ACTIVE",
-                badgeColor = Color.parseColor("#00D492"),
+                badgeColor = Color.parseColor("#FF964F"),
                 titleText = title,
                 subtitleText = subtitle,
-                warningSummary = "Warnings: $warningCount / $warningThreshold before auto phone lock",
+                warningSummary = warningSummary,
                 lockedUntilMs = lockedUntilMs,
                 allowDismiss = true,
                 onGoHome = {
-                    dismiss()
                     onGoHome()
                     goHomeIntent()
+                    mainHandler.postDelayed({ dismiss() }, 180L)
                 }
             )
-            attachOverlayView(container)
+            attachOverlayView(container, title, subtitle, lockedUntilMs, isLockdown = false)
         }
     }
 
     fun showLockdownOverlay(lockdownUntilMs: Long) {
         mainHandler.post {
+            val title = "Device Locked for Cooldown"
+            val subtitle = "Warning limit reached. Wait until the cooldown timer completes."
             if (!Settings.canDrawOverlays(context)) {
                 launchFallbackActivity(
-                    title = "5-Minute Phone Lockdown",
-                    subtitle = "Too many warnings triggered. Wait for the cooldown timer to finish.",
+                    title = title,
+                    subtitle = subtitle,
                     lockedUntilMs = lockdownUntilMs,
                     isLockdown = true
                 )
                 return@post
             }
+            if (isLockdownMode && currentOverlayView != null) {
+                return@post
+            }
+            clearBlurPatchesInternal()
             removeCurrentViewInternal()
             isLockdownMode = true
+            currentOverlayKey = "LOCKDOWN"
 
             val container = createOverlayLayout(
                 badgeText = "PENALTY LOCKDOWN",
                 badgeColor = Color.parseColor("#EF4444"),
-                titleText = "Device Locked for Cooldown",
-                subtitleText = "You reached your warning limit. Step away, breathe, and let the timer complete.",
+                titleText = title,
+                subtitleText = subtitle,
                 warningSummary = "Screen & app access restricted until cooldown ends",
                 lockedUntilMs = lockdownUntilMs,
                 allowDismiss = false,
                 onGoHome = {}
             )
-            attachOverlayView(container)
+            attachOverlayView(container, title, subtitle, lockdownUntilMs, isLockdown = true)
         }
     }
 
@@ -104,11 +128,110 @@ class GuardOverlayManager(private val context: Context) {
     fun forceClearAll() {
         mainHandler.post {
             isLockdownMode = false
+            clearBlurPatchesInternal()
             removeCurrentViewInternal()
         }
     }
 
-    private fun attachOverlayView(view: View) {
+    fun showBlurPatches(rects: List<Rect>, badgeLabel: String = "BLURRED") {
+        mainHandler.post {
+            if (isLockdownMode || currentOverlayView != null || !Settings.canDrawOverlays(context)) {
+                return@post
+            }
+            clearBlurPatchesInternal()
+            if (rects.isEmpty()) return@post
+
+            val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            val density = context.resources.displayMetrics.density
+            fun dp(v: Int): Int = (v * density).toInt()
+
+            rects.forEach { rect ->
+                if (rect.width() <= 24 || rect.height() <= 24) return@forEach
+                val patchView = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#EB1B130E"))
+                        cornerRadius = dp(18).toFloat()
+                        setStroke(dp(1), Color.parseColor("#FF964F"))
+                    }
+                    addView(
+                        TextView(context).apply {
+                            text = badgeLabel
+                            textSize = 11f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setTextColor(Color.parseColor("#FFD8BD"))
+                            letterSpacing = 0.14f
+                            gravity = Gravity.CENTER
+                        }
+                    )
+                }
+
+                var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                }
+
+                val params = WindowManager.LayoutParams(
+                    rect.width(),
+                    rect.height(),
+                    layoutType,
+                    flags,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = rect.left
+                    y = rect.top
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        blurBehindRadius = 60
+                    }
+                }
+
+                runCatching {
+                    windowManager.addView(patchView, params)
+                    activeBlurViews.add(patchView)
+                }
+            }
+        }
+    }
+
+    fun clearBlurPatches() {
+        mainHandler.post {
+            clearBlurPatchesInternal()
+        }
+    }
+
+    private fun clearBlurPatchesInternal() {
+        if (activeBlurViews.isEmpty()) return
+        activeBlurViews.forEach { view ->
+            runCatching { windowManager.removeViewImmediate(view) }
+        }
+        activeBlurViews.clear()
+    }
+
+    fun updateWarningDisplay(warningCount: Int, warningThreshold: Int) {
+        mainHandler.post {
+            if (!isLockdownMode && currentOverlayView != null) {
+                currentWarningView?.text = "Warnings: $warningCount / $warningThreshold before auto phone lock"
+            }
+        }
+    }
+
+    private fun attachOverlayView(
+        view: View,
+        fallbackTitle: String,
+        fallbackSubtitle: String,
+        lockedUntilMs: Long,
+        isLockdown: Boolean
+    ) {
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -131,6 +254,11 @@ class GuardOverlayManager(private val context: Context) {
         runCatching {
             windowManager.addView(view, params)
             currentOverlayView = view
+        }.onFailure {
+            currentOverlayView = null
+            currentOverlayKey = null
+            currentWarningView = null
+            launchFallbackActivity(fallbackTitle, fallbackSubtitle, lockedUntilMs, isLockdown)
         }
     }
 
@@ -150,7 +278,7 @@ class GuardOverlayManager(private val context: Context) {
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#F5090E17"))
+            setBackgroundColor(Color.parseColor("#F5130D0A"))
             setPadding(dp(28), dp(48), dp(28), dp(48))
         }
 
@@ -159,9 +287,17 @@ class GuardOverlayManager(private val context: Context) {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(28), dp(24), dp(28))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#131C2B"))
+                setColor(Color.parseColor("#251A14"))
                 cornerRadius = dp(24).toFloat()
                 setStroke(dp(1), badgeColor)
+            }
+        }
+
+        val logoView = ImageView(context).apply {
+            setImageResource(R.drawable.ic_selfguard_app_icon)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply {
+                bottomMargin = dp(14)
             }
         }
 
@@ -173,7 +309,7 @@ class GuardOverlayManager(private val context: Context) {
             letterSpacing = 0.12f
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1A2639"))
+                setColor(Color.parseColor("#382214"))
                 cornerRadius = dp(100).toFloat()
             }
         }
@@ -182,15 +318,15 @@ class GuardOverlayManager(private val context: Context) {
             text = titleText
             textSize = 24f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#FFF1E7"))
             gravity = Gravity.CENTER
-            setPadding(0, dp(20), 0, dp(8))
+            setPadding(0, dp(16), 0, dp(8))
         }
 
         val subtitle = TextView(context).apply {
             text = subtitleText
             textSize = 15f
-            setTextColor(Color.parseColor("#B0BED3"))
+            setTextColor(Color.parseColor("#CBB19E"))
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(20))
         }
@@ -202,7 +338,7 @@ class GuardOverlayManager(private val context: Context) {
             gravity = Gravity.CENTER
             setPadding(dp(20), dp(14), dp(20), dp(14))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0B111B"))
+                setColor(Color.parseColor("#130D0A"))
                 cornerRadius = dp(16).toFloat()
             }
         }
@@ -210,11 +346,13 @@ class GuardOverlayManager(private val context: Context) {
         val warningText = TextView(context).apply {
             text = warningSummary
             textSize = 13f
-            setTextColor(Color.parseColor("#F59E0B"))
+            setTextColor(Color.parseColor("#FFB86C"))
             gravity = Gravity.CENTER
             setPadding(0, dp(16), 0, dp(24))
         }
+        currentWarningView = warningText
 
+        card.addView(logoView)
         card.addView(badge)
         card.addView(title)
         card.addView(subtitle)
@@ -226,10 +364,10 @@ class GuardOverlayManager(private val context: Context) {
                 text = "Return to Safe Home"
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#09101A"))
+                setTextColor(Color.parseColor("#381602"))
                 setPadding(dp(24), dp(14), dp(24), dp(14))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#00D492"))
+                    setColor(Color.parseColor("#FF964F"))
                     cornerRadius = dp(14).toFloat()
                 }
                 setOnClickListener { onGoHome() }
@@ -263,9 +401,6 @@ class GuardOverlayManager(private val context: Context) {
                     if (clearLockdownOnExpire) {
                         isLockdownMode = false
                         removeCurrentViewInternal()
-                        SelfGuardApplication.instance.let { app ->
-                            // Repository clears expired lockdown asynchronously on next check
-                        }
                     }
                     return
                 }
@@ -284,6 +419,8 @@ class GuardOverlayManager(private val context: Context) {
     private fun removeCurrentViewInternal() {
         countdownRunnable?.let { mainHandler.removeCallbacks(it) }
         countdownRunnable = null
+        currentOverlayKey = null
+        currentWarningView = null
         currentOverlayView?.let { view ->
             runCatching { windowManager.removeViewImmediate(view) }
             currentOverlayView = null
@@ -309,7 +446,7 @@ class GuardOverlayManager(private val context: Context) {
     private fun goHomeIntent() {
         val home = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
         }
         runCatching { context.startActivity(home) }
     }

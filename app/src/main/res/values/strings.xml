@@ -10,4 +10,6 @@
     <string name="notification_channel_guard_desc">Persistent shield status and active lock countdown</string>
     <string name="notification_channel_alert_name">SelfGuard Warnings &amp; Lockdowns</string>
     <string name="notification_channel_alert_desc">Infraction warnings and automatic 5-minute lockdown alerts</string>
+    <string name="widget_shield_streak_desc">Shows SelfGuard ON/OFF state, clean streak, and blocked count</string>
+    <string name="widget_calm_mode_desc">Quick launcher for Calm Mode distraction-free sessions</string>
 </resources>
