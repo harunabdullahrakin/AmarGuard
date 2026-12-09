@@ -65,7 +65,7 @@ class GuardOverlayManager(private val context: Context) {
             currentOverlayKey = title
 
             val container = createOverlayLayout(
-                badgeText = "SELFGUARD OVERLAY ACTIVE",
+                badgeText = "AMARGUARD OVERLAY ACTIVE",
                 badgeColor = Color.parseColor("#FF964F"),
                 titleText = title,
                 subtitleText = subtitle,

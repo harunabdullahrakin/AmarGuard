@@ -392,18 +392,20 @@ object GuardDecisionEngine {
                 combinedIdsLower.contains("global_actions") ||
                 combinedIdsLower.contains("power")
             if (hasPowerOption && hasPowerContext) {
-                return GuardDecision.BlockPowerMenu("Power / Restart dialog intercepted by SelfGuard shield")
+                return GuardDecision.BlockPowerMenu("Power / Restart dialog intercepted by AmarGuard shield")
             }
         }
 
         // 2. Anti-Settings View / Anti-Uninstall / Anti-Force-Stop / Anti-Battery-Tamper
         if (settings.antiSettingsView && activeProtectionScope && foregroundPackage in SETTINGS_PACKAGES) {
-            val mentionsSelfGuard = combinedTextLower.contains("selfguard") ||
+            val mentionsSelfGuard = combinedTextLower.contains("amarguard") ||
+                combinedTextLower.contains("amar guard") ||
+                combinedTextLower.contains("selfguard") ||
                 combinedTextLower.contains("self guard") ||
                 combinedTextLower.contains(selfPackageName.lowercase())
             if (mentionsSelfGuard) {
                 if (foregroundPackage in PACKAGE_INSTALLER_PACKAGES) {
-                    return GuardDecision.BlockSettingsTamper("Blocked attempt to uninstall SelfGuard")
+                    return GuardDecision.BlockSettingsTamper("Blocked attempt to uninstall AmarGuard")
                 }
 
                 val isBatteryPromptOnly = allowBatteryGrantFlow &&
@@ -423,13 +425,13 @@ object GuardDecisionEngine {
                         combinedTextLower.contains("optimize") ||
                         combinedTextLower.contains("background")
                     if (mentionsTamperControls) {
-                        return GuardDecision.BlockSettingsTamper("Blocked attempt to stop, uninstall, restrict battery, or modify SelfGuard in Settings")
+                        return GuardDecision.BlockSettingsTamper("Blocked attempt to stop, uninstall, restrict battery, or modify AmarGuard in Settings")
                     }
                     if (combinedTextLower.contains("app info") ||
                         combinedTextLower.contains("storage") ||
                         combinedTextLower.contains("permissions")
                     ) {
-                        return GuardDecision.BlockSettingsTamper("Blocked viewing SelfGuard App Info in Settings")
+                        return GuardDecision.BlockSettingsTamper("Blocked viewing AmarGuard App Info in Settings")
                     }
                 }
             }
@@ -468,7 +470,7 @@ object GuardDecisionEngine {
                 reason = if (scheduleActiveNow) {
                     "${lockedApp.appName} is blocked during your Focus Schedule"
                 } else {
-                    "${lockedApp.appName} is currently locked by SelfGuard"
+                    "${lockedApp.appName} is currently locked by AmarGuard"
                 }
             )
         }

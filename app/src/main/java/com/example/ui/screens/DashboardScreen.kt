@@ -150,7 +150,7 @@ fun DashboardScreen(
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
-                                contentDescription = "SelfGuard mascot logo",
+                                contentDescription = "AmarGuard mascot logo",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -191,7 +191,7 @@ fun DashboardScreen(
                         }
 
                         Text(
-                            text = if (shieldOn) "SelfGuard is switched ON" else "SelfGuard is switched OFF",
+                            text = if (shieldOn) "AmarGuard is switched ON" else "AmarGuard is switched OFF",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = if (shieldOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
@@ -501,11 +501,11 @@ fun DashboardScreen(
                     if (nameInput.isNotBlank()) {
                         OutlinedButton(
                             onClick = {
-                                val msg = "SelfGuard Check-In with ${nameInput.trim()}: Current Clean Streak is $streakFormatted (Best ${bestDays}d). Staying committed!"
+                                val msg = "AmarGuard Check-In with ${nameInput.trim()}: Current Clean Streak is $streakFormatted (Best ${bestDays}d). Staying committed!"
                                 val contact = contactInput.trim()
                                 val intent = if (contact.contains("@")) {
                                     Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$contact")).apply {
-                                        putExtra(Intent.EXTRA_SUBJECT, "SelfGuard Check-In")
+                                        putExtra(Intent.EXTRA_SUBJECT, "AmarGuard Check-In")
                                         putExtra(Intent.EXTRA_TEXT, msg)
                                     }
                                 } else {

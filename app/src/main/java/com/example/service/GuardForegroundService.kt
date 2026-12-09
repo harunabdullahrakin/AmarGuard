@@ -29,7 +29,7 @@ class GuardForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIFICATION_ID, buildStatusNotification("SelfGuard Active", "Monitoring lock rules"))
+        startForeground(NOTIFICATION_ID, buildStatusNotification("AmarGuard Active", "Monitoring lock rules"))
         registerDynamicPackageReceiver()
         startHeartbeatMonitor()
     }
@@ -51,7 +51,7 @@ class GuardForegroundService : Service() {
                 val title = if (lockdownRemaining > 0L) {
                     "Lockdown Active (${GuardDecisionEngine.formatRemainingTime(snapshot.settings.lockdownUntilMs, now)})"
                 } else {
-                    "SelfGuard Active • $activeApps Apps Locked"
+                    "AmarGuard Active • $activeApps Apps Locked"
                 }
                 val text = "Warnings: ${snapshot.settings.warningCount}/${snapshot.settings.warningThreshold} • Blocks: ${snapshot.settings.totalBlocksCount}"
 

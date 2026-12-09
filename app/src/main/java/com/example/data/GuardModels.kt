@@ -80,7 +80,7 @@ enum class DnsFilterProfile(
         primaryIp = "8.8.8.8",
         secondaryIp = "8.8.4.4",
         fallbackIps = listOf("1.1.1.1"),
-        summary = "General DNS enforcing only your custom SelfGuard blocklist rules"
+        summary = "General DNS enforcing only your custom AmarGuard blocklist rules"
     );
 
     fun resolveUpstreamChain(): List<String> =

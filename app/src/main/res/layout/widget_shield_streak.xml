@@ -18,7 +18,7 @@
             android:layout_width="28dp"
             android:layout_height="28dp"
             android:layout_marginEnd="8dp"
-            android:contentDescription="SelfGuard logo"
+            android:contentDescription="AmarGuard logo"
             android:scaleType="centerCrop"
             android:src="@drawable/ic_selfguard_app_icon" />
 
@@ -27,7 +27,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="SelfGuard"
+            android:text="AmarGuard"
             android:textColor="#FFF1E7"
             android:textSize="15sp"
             android:textStyle="bold" />

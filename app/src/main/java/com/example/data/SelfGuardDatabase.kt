@@ -38,6 +38,9 @@ interface LockedAppDao {
     @Query("SELECT * FROM locked_apps ORDER BY isLocked DESC, lockedUntilMs DESC, appName ASC")
     fun observeAll(): Flow<List<LockedAppEntity>>
 
+    @Query("SELECT * FROM locked_apps")
+    suspend fun getAllOnce(): List<LockedAppEntity>
+
     @Query("SELECT * FROM locked_apps WHERE packageName = :packageName LIMIT 1")
     suspend fun getByPackage(packageName: String): LockedAppEntity?
 
@@ -59,6 +62,9 @@ interface BlockedWebRuleDao {
     @Query("SELECT * FROM blocked_web_rules ORDER BY isEnabled DESC, createdAtMs DESC")
     fun observeAll(): Flow<List<BlockedWebRuleEntity>>
 
+    @Query("SELECT * FROM blocked_web_rules")
+    suspend fun getAllOnce(): List<BlockedWebRuleEntity>
+
     @Query("SELECT * FROM blocked_web_rules WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): BlockedWebRuleEntity?
 
@@ -73,6 +79,9 @@ interface BlockedWebRuleDao {
 
     @Query("DELETE FROM blocked_web_rules WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM blocked_web_rules WHERE pattern = :pattern AND ruleType = :ruleType")
+    suspend fun deleteByPatternAndType(pattern: String, ruleType: WebRuleType)
 }
 
 @Dao

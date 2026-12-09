@@ -1,4 +1,4 @@
-name: Build & Release SelfGuard APK
+name: Build & Release AmarGuard
 
 on:
   push:
@@ -13,12 +13,18 @@ on:
         description: "Release tag name (e.g. v1.0.0)"
         required: false
         default: ""
+      publish_chrome_web_store:
+        description: "Upload & publish Chrome Extension to Chrome Web Store (requires CWS_* secrets)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-android:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -70,17 +76,123 @@ jobs:
             gradle :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --stacktrace
           fi
 
-      - name: Prepare APK for Release
+      - name: Prepare Android APK asset
         run: |
           mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk release-assets/SelfGuard.apk
-          ls -lh release-assets/SelfGuard.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/AmarGuard-Android.apk
+          ls -lh release-assets/AmarGuard-Android.apk
 
-      - name: Upload APK workflow artifact
+      - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SelfGuard-APK
-          path: release-assets/SelfGuard.apk
+          name: amarguard-android
+          path: release-assets/AmarGuard-Android.apk
+
+  build-chrome-extension:
+    name: Package Chrome Extension
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate Chrome Extension syntax & manifest
+        run: |
+          node -e "const m = JSON.parse(require('fs').readFileSync('chrome-extension/manifest.json','utf8')); if (m.manifest_version !== 3) throw new Error('Expected MV3');"
+          node --check chrome-extension/config.js
+          node --check chrome-extension/firebase-rest.js
+          node --check chrome-extension/background.js
+          node --check chrome-extension/content.js
+          node --check chrome-extension/popup.js
+
+      - name: Package AmarGuard-Chrome-Extension.zip
+        run: |
+          mkdir -p release-assets
+          (cd chrome-extension && zip -r ../release-assets/AmarGuard-Chrome-Extension.zip . -x "README.md" "*.DS_Store")
+          ls -lh release-assets/AmarGuard-Chrome-Extension.zip
+
+      - name: Upload Chrome Extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amarguard-chrome-extension
+          path: release-assets/AmarGuard-Chrome-Extension.zip
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: windows-latest
+            build_cmd: npm run build:win
+            artifact_glob: desktop-app/dist/*.exe
+          - platform: macos
+            os: macos-latest
+            build_cmd: npm run build:mac
+            artifact_glob: |
+              desktop-app/dist/*.dmg
+              desktop-app/dist/*.zip
+          - platform: linux
+            os: ubuntu-latest
+            build_cmd: npm run build:linux
+            artifact_glob: |
+              desktop-app/dist/*.AppImage
+              desktop-app/dist/*.deb
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install desktop dependencies
+        working-directory: desktop-app
+        run: npm install
+
+      - name: Syntax check desktop app
+        working-directory: desktop-app
+        run: |
+          node --check main.js
+          node --check preload.js
+          node --check renderer/app.js
+
+      - name: Build ${{ matrix.platform }} package
+        working-directory: desktop-app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: ${{ matrix.build_cmd }}
+
+      - name: Upload ${{ matrix.platform }} installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: amarguard-desktop-${{ matrix.platform }}
+          path: ${{ matrix.artifact_glob }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-android, build-chrome-extension, build-desktop]
+
+    steps:
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets
 
       - name: Determine release tag
         id: tag
@@ -93,15 +205,71 @@ jobs:
             echo "name=v1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish AmarGuard Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
-          name: SelfGuard ${{ steps.tag.outputs.name }}
+          name: AmarGuard ${{ steps.tag.outputs.name }}
           body: |
-            Automated APK build for **SelfGuard**.
-            Download `SelfGuard.apk` below and install it on your Android device.
-          files: release-assets/SelfGuard.apk
+            ## AmarGuard ${{ steps.tag.outputs.name }} — Multi-Platform Downloads
+
+            Sign in with the same **Google account** across all devices to sync your website blocklists, YouTube Shorts / Reels filters, Calm Mode, and app locks in real time.
+
+            ### Downloads
+            - **Android**: `AmarGuard-Android.apk`
+            - **Google Chrome Extension**: `AmarGuard-Chrome-Extension.zip` (ready for Chrome Web Store or `chrome://extensions` → Load unpacked)
+            - **Windows (x64)**: `AmarGuard-Windows-*-x64.exe`
+            - **macOS (Apple Silicon & Intel)**: `AmarGuard-macOS-*.dmg` / `.zip`
+            - **Linux (x64)**: `AmarGuard-Linux-*-x64.AppImage` and `.deb`
+          files: release-assets/*
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-chrome-web-store:
+    name: Publish to Chrome Web Store
+    runs-on: ubuntu-latest
+    needs: [build-chrome-extension]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_chrome_web_store == true
+
+    steps:
+      - name: Download Chrome Extension zip
+        uses: actions/download-artifact@v4
+        with:
+          name: amarguard-chrome-extension
+          path: cws-dist
+
+      - name: Upload & Publish to Chrome Web Store
+        env:
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          if [ -z "$CWS_EXTENSION_ID" ] || [ -z "$CWS_CLIENT_ID" ] || [ -z "$CWS_CLIENT_SECRET" ] || [ -z "$CWS_REFRESH_TOKEN" ]; then
+            echo "::notice::Skipping Chrome Web Store upload because CWS_EXTENSION_ID / CWS_CLIENT_ID / CWS_CLIENT_SECRET / CWS_REFRESH_TOKEN secrets are not configured yet. See README.md for setup instructions."
+            exit 0
+          fi
+
+          ACCESS_TOKEN=$(curl -sS -X POST "https://oauth2.googleapis.com/token" \
+            -d "client_id=${CWS_CLIENT_ID}" \
+            -d "client_secret=${CWS_CLIENT_SECRET}" \
+            -d "refresh_token=${CWS_REFRESH_TOKEN}" \
+            -d "grant_type=refresh_token" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); if (!d.access_token) { console.error(d); process.exit(1); } console.log(d.access_token);")
+
+          echo "Uploading AmarGuard-Chrome-Extension.zip to Chrome Web Store item ${CWS_EXTENSION_ID}..."
+          UPLOAD_RESP=$(curl -sS -X PUT \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -T cws-dist/AmarGuard-Chrome-Extension.zip \
+            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CWS_EXTENSION_ID}")
+          echo "$UPLOAD_RESP"
+          echo "$UPLOAD_RESP" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); if (d.uploadState !== 'SUCCESS') { process.exit(1); }"
+
+          echo "Publishing item ${CWS_EXTENSION_ID} to Chrome Web Store..."
+          PUBLISH_RESP=$(curl -sS -X POST \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -H "Content-Length: 0" \
+            "https://www.googleapis.com/chromewebstore/v1.1/items/${CWS_EXTENSION_ID}/publish")
+          echo "$PUBLISH_RESP"

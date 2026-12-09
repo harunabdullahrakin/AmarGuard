@@ -141,7 +141,7 @@
         <receiver
             android:name=".service.GuardStreakWidgetProvider"
             android:exported="true"
-            android:label="SelfGuard Shield &amp; Streak">
+            android:label="AmarGuard Shield &amp; Streak">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

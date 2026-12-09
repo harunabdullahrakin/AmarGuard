@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Blocked by AmarGuard</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: radial-gradient(circle at top, #2a1810, #130d0a 65%);
+        color: #fff7f2;
+        font-family: "Segoe UI", system-ui, sans-serif;
+      }
+      .card {
+        max-width: 440px;
+        text-align: center;
+        background: #1b130e;
+        border: 1px solid #4a3528;
+        border-radius: 24px;
+        padding: 36px 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      }
+      .badge {
+        width: 64px;
+        height: 64px;
+        margin: 0 auto 18px;
+        border-radius: 18px;
+        background: linear-gradient(135deg, #ff7a2f, #d8530a);
+        color: #130d0a;
+        font-weight: 900;
+        font-size: 24px;
+        display: grid;
+        place-items: center;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 24px;
+      }
+      p {
+        color: #c5aa9a;
+        line-height: 1.5;
+        margin: 0 0 18px;
+      }
+      .reason {
+        display: inline-block;
+        background: rgba(255, 122, 47, 0.16);
+        color: #ff964f;
+        padding: 6px 14px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">AG</div>
+      <h1>Protected by AmarGuard</h1>
+      <p>This page is blocked by your synced multi-device focus shield. Stay locked in on what matters.</p>
+      <div id="reason" class="reason">Focus Shield Active</div>
+    </div>
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const reason = params.get("reason");
+      if (reason) {
+        document.getElementById("reason").textContent = "Blocked: " + reason;
+      }
+    </script>
+  </body>
+</html>

@@ -1,15 +1,15 @@
 <resources>
-    <string name="app_name">SelfGuard</string>
-    <string name="accessibility_service_label">SelfGuard Shield Service</string>
-    <string name="accessibility_service_description">Enforces your active app locks, blocks short-form feeds (Shorts &amp; Reels), filters blocked websites, and prevents tampering with SelfGuard settings during an active commitment lock.</string>
-    <string name="device_admin_label">SelfGuard Uninstall &amp; Lock Guard</string>
-    <string name="device_admin_description">Prevents accidental or impulsive uninstallation of SelfGuard during active focus locks, enables boot protection, and powers the 5-minute penalty screen lock when warnings exceed your limit.</string>
-    <string name="device_admin_disable_warning">Active SelfGuard warning: Deactivating Device Admin weakens uninstall protection and automatic phone lockdown enforcement.</string>
-    <string name="vpn_service_label">SelfGuard DNS &amp; IP Shield</string>
-    <string name="notification_channel_guard_name">SelfGuard Active Protection</string>
+    <string name="app_name">AmarGuard</string>
+    <string name="accessibility_service_label">AmarGuard Shield Service</string>
+    <string name="accessibility_service_description">Enforces your active app locks, blocks short-form feeds (Shorts &amp; Reels), filters blocked websites, and prevents tampering with AmarGuard settings during an active commitment lock.</string>
+    <string name="device_admin_label">AmarGuard Uninstall &amp; Lock Guard</string>
+    <string name="device_admin_description">Prevents accidental or impulsive uninstallation of AmarGuard during active focus locks, enables boot protection, and powers the 5-minute penalty screen lock when warnings exceed your limit.</string>
+    <string name="device_admin_disable_warning">Active AmarGuard warning: Deactivating Device Admin weakens uninstall protection and automatic phone lockdown enforcement.</string>
+    <string name="vpn_service_label">AmarGuard DNS &amp; IP Shield</string>
+    <string name="notification_channel_guard_name">AmarGuard Active Protection</string>
     <string name="notification_channel_guard_desc">Persistent shield status and active lock countdown</string>
-    <string name="notification_channel_alert_name">SelfGuard Warnings &amp; Lockdowns</string>
+    <string name="notification_channel_alert_name">AmarGuard Warnings &amp; Lockdowns</string>
     <string name="notification_channel_alert_desc">Infraction warnings and automatic 5-minute lockdown alerts</string>
-    <string name="widget_shield_streak_desc">Shows SelfGuard ON/OFF state, clean streak, and blocked count</string>
+    <string name="widget_shield_streak_desc">Shows AmarGuard ON/OFF state, clean streak, and blocked count</string>
     <string name="widget_calm_mode_desc">Quick launcher for Calm Mode distraction-free sessions</string>
 </resources>

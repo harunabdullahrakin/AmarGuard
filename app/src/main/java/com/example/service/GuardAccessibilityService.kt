@@ -138,7 +138,7 @@ class GuardAccessibilityService : AccessibilityService() {
                 launchHomeFallback()
                 app.overlayManager.showBlockOverlay(
                     title = "Restart / Power Shield Active",
-                    subtitle = "Power off and restart menu is blocked by SelfGuard protection.",
+                    subtitle = "Power off and restart menu is blocked by AmarGuard protection.",
                     lockedUntilMs = currentSettings.masterLockUntilMs,
                     warningCount = currentSettings.warningCount,
                     warningThreshold = currentSettings.warningThreshold
@@ -157,7 +157,7 @@ class GuardAccessibilityService : AccessibilityService() {
                 launchHomeFallback()
                 app.overlayManager.showBlockOverlay(
                     title = "Anti-Tamper Shield",
-                    subtitle = "Viewing or modifying SelfGuard in System Settings is locked.",
+                    subtitle = "Viewing or modifying AmarGuard in System Settings is locked.",
                     lockedUntilMs = currentSettings.masterLockUntilMs,
                     warningCount = currentSettings.warningCount,
                     warningThreshold = currentSettings.warningThreshold
@@ -215,7 +215,7 @@ class GuardAccessibilityService : AccessibilityService() {
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 app.overlayManager.showBlockOverlay(
                     title = "Website Blocked",
-                    subtitle = "Access to \"${decision.matchedPattern}\" is blocked by SelfGuard.",
+                    subtitle = "Access to \"${decision.matchedPattern}\" is blocked by AmarGuard.",
                     lockedUntilMs = currentSettings.masterLockUntilMs,
                     warningCount = currentSettings.warningCount,
                     warningThreshold = currentSettings.warningThreshold

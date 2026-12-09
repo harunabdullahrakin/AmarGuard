@@ -53,7 +53,7 @@ class LockShieldActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Blocked by SelfGuard"
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Blocked by AmarGuard"
         val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: "Stay disciplined until your timer completes."
         val untilMs = intent.getLongExtra(EXTRA_UNTIL_MS, 0L)
         val isLockdown = intent.getBooleanExtra(EXTRA_IS_LOCKDOWN, false)
@@ -148,7 +148,7 @@ private fun LockShieldScreen(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
-                        contentDescription = "SelfGuard logo",
+                        contentDescription = "AmarGuard logo",
                         modifier = Modifier
                             .size(112.dp)
                             .clip(RoundedCornerShape(24.dp)),

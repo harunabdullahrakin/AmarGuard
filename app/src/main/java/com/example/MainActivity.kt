@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -56,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,31 +71,49 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.auth.authStateFlow
+import com.example.auth.signOutFromGoogle
+import com.example.data.CloudDocIds
+import com.example.data.CloudSyncRepository
+import com.example.data.CloudUiState
 import com.example.service.GuardPermissionHelper
 import com.example.service.GuardWidgetUpdater
+import com.example.ui.CloudAccountInfo
+import com.example.ui.CloudSyncViewModel
 import com.example.ui.GuardViewModel
 import com.example.ui.components.FrictionChallengeDialog
 import com.example.ui.screens.AppLockGateScreen
 import com.example.ui.screens.AppLockLoadingVeil
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BlocklistScreen
 import com.example.ui.screens.CalmScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DevicesSyncScreen
 import com.example.ui.screens.HardeningScreen
 import com.example.ui.screens.PermissionGateScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.TermsConsentScreen
 import com.example.ui.theme.SelfGuardTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 private const val ROUTE_SHIELD = "shield"
 private const val ROUTE_BLOCKLIST = "blocklist"
@@ -101,6 +121,7 @@ private const val ROUTE_CALM = "calm"
 private const val ROUTE_STATS = "stats"
 private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_ADVANCED = "advanced_settings"
+private const val ROUTE_DEVICES = "devices_sync"
 
 private data class NavDestinationItem(
     val route: String,
@@ -130,8 +151,8 @@ class MainActivity : ComponentActivity() {
                 darkTheme = uiState.settings.darkModePreferred,
                 themeColor = uiState.settings.themeColor
             ) {
-                SelfGuardAppShell(
-                    viewModel = viewModel,
+                SelfGuardAuthGate(
+                    guardViewModel = viewModel,
                     requestedWidgetTab = requestedWidgetTab.value,
                     onConsumeWidgetTab = { requestedWidgetTab.value = null }
                 )
@@ -148,10 +169,71 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun getOrCreateStableDeviceId(app: SelfGuardApplication): String {
+    val prefs = app.getSharedPreferences("selfguard_cloud_device", android.content.Context.MODE_PRIVATE)
+    val existing = prefs.getString("device_id", null)
+    if (!existing.isNullOrBlank()) return existing
+    val created = CloudDocIds.deviceId("android_${Build.MODEL}_${UUID.randomUUID()}")
+    prefs.edit().putString("device_id", created).apply()
+    return created
+}
+
+@Composable
+private fun SelfGuardAuthGate(
+    guardViewModel: GuardViewModel,
+    requestedWidgetTab: String?,
+    onConsumeWidgetTab: () -> Unit
+) {
+    val firebaseAuth = remember { Firebase.auth }
+    val currentUser by firebaseAuth.authStateFlow()
+        .collectAsStateWithLifecycle(initialValue = firebaseAuth.currentUser)
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = {})
+    } else {
+        val uid = user.uid
+        val accountInfo = remember(uid, user.displayName, user.email, user.photoUrl) {
+            CloudAccountInfo(
+                userId = uid,
+                displayName = user.displayName?.takeIf { it.isNotBlank() } ?: "AmarGuard User",
+                email = user.email,
+                photoUrl = user.photoUrl?.toString()
+            )
+        }
+        key(uid) {
+            val cloudSyncViewModel: CloudSyncViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) as SelfGuardApplication
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        CloudSyncViewModel(
+                            cloudRepository = CloudSyncRepository(db),
+                            localRepository = app.repository,
+                            account = accountInfo,
+                            currentDeviceId = getOrCreateStableDeviceId(app),
+                            appVersion = BuildConfig.VERSION_NAME
+                        )
+                    }
+                }
+            )
+            SelfGuardAppShell(
+                viewModel = guardViewModel,
+                cloudSyncViewModel = cloudSyncViewModel,
+                requestedWidgetTab = requestedWidgetTab,
+                onConsumeWidgetTab = onConsumeWidgetTab
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SelfGuardAppShell(
     viewModel: GuardViewModel,
+    cloudSyncViewModel: CloudSyncViewModel,
     requestedWidgetTab: String?,
     onConsumeWidgetTab: () -> Unit
 ) {
@@ -160,7 +242,12 @@ private fun SelfGuardAppShell(
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val cloudSyncStatus by cloudSyncViewModel.syncStatus.collectAsStateWithLifecycle()
+    val devicesState by cloudSyncViewModel.devicesState.collectAsStateWithLifecycle()
+    val cloudLockedAppsState by cloudSyncViewModel.cloudLockedAppsState.collectAsStateWithLifecycle()
+    val cloudEventsState by cloudSyncViewModel.cloudEventsState.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_SHIELD
     val pendingChallenge = remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -241,6 +328,12 @@ private fun SelfGuardAppShell(
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    LaunchedEffect(cloudSyncViewModel) {
+        cloudSyncViewModel.syncMessages.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -351,14 +444,17 @@ private fun SelfGuardAppShell(
         }
     }
 
-    val isSecondaryRoute = currentRoute == ROUTE_SETTINGS || currentRoute == ROUTE_ADVANCED
+    val isSecondaryRoute = currentRoute == ROUTE_SETTINGS ||
+        currentRoute == ROUTE_ADVANCED ||
+        currentRoute == ROUTE_DEVICES
     val topBarTitle = when (currentRoute) {
         ROUTE_SETTINGS -> "Settings"
         ROUTE_ADVANCED -> "Advanced Settings"
+        ROUTE_DEVICES -> "Multi-Device Sync"
         ROUTE_BLOCKLIST -> "Blocklist"
         ROUTE_CALM -> "Calm Mode"
         ROUTE_STATS -> "My Stats"
-        else -> "SelfGuard"
+        else -> "AmarGuard"
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -375,7 +471,7 @@ private fun SelfGuardAppShell(
                             if (!isSecondaryRoute) {
                                 Image(
                                     painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
-                                    contentDescription = "SelfGuard logo",
+                                    contentDescription = "AmarGuard logo",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(28.dp)
@@ -404,6 +500,26 @@ private fun SelfGuardAppShell(
                         }
                     },
                     actions = {
+                        if (currentRoute != ROUTE_DEVICES) {
+                            IconButton(
+                                onClick = {
+                                    navController.navigate(ROUTE_DEVICES) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("open_devices_sync_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudSync,
+                                    contentDescription = "Multi-Device Sync",
+                                    tint = if (cloudSyncStatus.errorMessage == null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    }
+                                )
+                            }
+                        }
                         if (currentRoute != ROUTE_SETTINGS) {
                             IconButton(
                                 onClick = {
@@ -484,7 +600,7 @@ private fun SelfGuardAppShell(
                             DashboardScreen(
                                 uiState = uiState,
                                 onToggleMasterShield = { enable ->
-                                    runWithChallengeIfNeeded(!enable, "turn off SelfGuard") {
+                                    runWithChallengeIfNeeded(!enable, "turn off AmarGuard") {
                                         viewModel.toggleMasterShield(enable)
                                     }
                                 },
@@ -641,8 +757,15 @@ private fun SelfGuardAppShell(
                         }
 
                         composable(ROUTE_SETTINGS) {
+                            val deviceCount = (devicesState as? CloudUiState.Success)?.data?.size ?: 1
                             SettingsScreen(
                                 uiState = uiState,
+                                cloudAccount = cloudSyncViewModel.accountInfo,
+                                cloudSyncStatus = cloudSyncStatus,
+                                linkedDeviceCount = deviceCount,
+                                onOpenDevicesSync = {
+                                    navController.navigate(ROUTE_DEVICES) { launchSingleTop = true }
+                                },
                                 onToggleDarkMode = { viewModel.toggleTheme() },
                                 onSelectThemeColor = { color -> viewModel.setThemeColor(color) },
                                 onConfigureAppLock = { type, newSecret, currentSecret, lockOnBg, onFinished ->
@@ -705,6 +828,37 @@ private fun SelfGuardAppShell(
                                 onWidgetPinFeedback = { msg ->
                                     coroutineScope.launch {
                                         snackbarHostState.showSnackbar(msg)
+                                    }
+                                }
+                            )
+                        }
+
+                        composable(ROUTE_DEVICES) {
+                            DevicesSyncScreen(
+                                account = cloudSyncViewModel.accountInfo,
+                                syncStatus = cloudSyncStatus,
+                                devicesState = devicesState,
+                                lockedAppsState = cloudLockedAppsState,
+                                eventsState = cloudEventsState,
+                                onSyncNow = { cloudSyncViewModel.syncNow() },
+                                onSignOut = {
+                                    signOutFromGoogle(
+                                        credentialManager = credentialManager,
+                                        scope = coroutineScope,
+                                        beforeFirebaseSignOut = {
+                                            cloudSyncViewModel.stopSync()
+                                        }
+                                    )
+                                },
+                                onRemoveDevice = { device ->
+                                    cloudSyncViewModel.removeLinkedDevice(device)
+                                },
+                                onLockDesktopApp = { platform, processName, label, durationMs ->
+                                    cloudSyncViewModel.lockDesktopApp(platform, processName, label, durationMs)
+                                },
+                                onUnlockDesktopApp = { platform, processName, label ->
+                                    runWithChallengeIfNeeded(true, "unlock $label on ${platform.label}") {
+                                        cloudSyncViewModel.unlockDesktopApp(platform, processName, label)
                                     }
                                 }
                             )

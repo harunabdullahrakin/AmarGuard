@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "SelfGuard"
+rootProject.name = "AmarGuard"
 
 include(":app")

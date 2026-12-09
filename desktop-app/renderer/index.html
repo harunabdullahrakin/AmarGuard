@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AmarGuard Desktop</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="logo">AG</div>
+          <div>
+            <h1 id="appHeading">AmarGuard Desktop</h1>
+            <p id="syncMeta" class="muted">Multi-Device Focus Shield</p>
+          </div>
+        </div>
+        <div class="top-actions">
+          <span id="shieldPill" class="pill">OFFLINE</span>
+          <button id="syncNowBtn" class="btn secondary hidden">Sync Now</button>
+          <button id="signOutBtn" class="btn danger hidden">Sign Out</button>
+        </div>
+      </header>
+
+      <section id="authView" class="auth-card hidden">
+        <h2>Sign in with Google</h2>
+        <p class="muted">
+          Use the same Google account as your AmarGuard Android app and Chrome Extension to sync website blocks, desktop app locks, Shorts/Reels shields, and Calm Mode across Windows, macOS, and Linux.
+        </p>
+        <div class="form-grid">
+          <label>
+            Firebase Web API Key
+            <input id="apiKeyInput" type="password" placeholder="AIza..." />
+          </label>
+          <label>
+            Google OAuth Desktop/Web Client ID
+            <input id="oauthClientInput" type="text" placeholder="...apps.googleusercontent.com" />
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="saveCfgBtn" class="btn secondary">Save Config</button>
+          <button id="signInBtn" class="btn primary">Sign in with Google</button>
+        </div>
+        <p id="authError" class="error hidden"></p>
+      </section>
+
+      <main id="dashboardView" class="grid hidden">
+        <section class="card">
+          <h3>Protection Controls</h3>
+          <p id="accountBanner" class="muted"></p>
+          <label class="toggle"><span>Master Focus Shield</span><input id="tShield" type="checkbox" /></label>
+          <label class="toggle"><span>Block YouTube Shorts</span><input id="tYt" type="checkbox" /></label>
+          <label class="toggle"><span>Block Instagram Reels</span><input id="tIg" type="checkbox" /></label>
+          <label class="toggle"><span>Block Facebook Reels</span><input id="tFb" type="checkbox" /></label>
+          <label class="toggle"><span>Block TikTok</span><input id="tTiktok" type="checkbox" /></label>
+          <p id="hostsStatus" class="muted small"></p>
+        </section>
+
+        <section class="card">
+          <h3 id="appBlockerTitle">Desktop App Blocker</h3>
+          <p class="muted small">Blocked apps terminate automatically when launched and stay synced with your AmarGuard Android app.</p>
+          <div class="inline-form">
+            <input id="procInput" type="text" placeholder="e.g. steam.exe or discord" />
+            <button id="lockProcBtn" class="btn primary">Lock App</button>
+          </div>
+          <p id="actionError" class="error hidden"></p>
+          <ul id="desktopAppsList" class="item-list"></ul>
+        </section>
+
+        <section class="card">
+          <h3>Synced Website Blocklist</h3>
+          <p class="muted small">Synced across Desktop hosts, Chrome Extension, and Android DNS VPN.</p>
+          <div class="inline-form">
+            <input id="domainInput" type="text" placeholder="e.g. reddit.com" />
+            <button id="addDomainBtn" class="btn primary">Block Site</button>
+          </div>
+          <ul id="webRulesList" class="item-list"></ul>
+        </section>
+
+        <section class="card">
+          <h3>Linked Devices</h3>
+          <p class="muted small">All devices signed in to your AmarGuard Google account.</p>
+          <ul id="devicesList" class="item-list"></ul>
+        </section>
+      </main>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

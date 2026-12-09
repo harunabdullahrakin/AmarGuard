@@ -25,8 +25,10 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
@@ -67,6 +69,8 @@ import com.example.data.AppLockType
 import com.example.data.AppThemeColor
 import com.example.data.CooldownActionResult
 import com.example.service.GuardWidgetUpdater
+import com.example.ui.CloudAccountInfo
+import com.example.ui.CloudSyncStatus
 import com.example.ui.GuardUiState
 import com.example.ui.components.AppLockDisableDialog
 import com.example.ui.components.AppLockSetupDialog
@@ -77,6 +81,10 @@ import com.example.ui.components.StatusPill
 @Composable
 fun SettingsScreen(
     uiState: GuardUiState,
+    cloudAccount: CloudAccountInfo,
+    cloudSyncStatus: CloudSyncStatus,
+    linkedDeviceCount: Int,
+    onOpenDevicesSync: () -> Unit,
     onToggleDarkMode: () -> Unit,
     onSelectThemeColor: (AppThemeColor) -> Unit,
     onConfigureAppLock: (
@@ -112,6 +120,82 @@ fun SettingsScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // -1. Google Account & Multi-Device Sync Hub
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenDevicesSync() }
+                    .testTag("settings_cloud_sync_card"),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CloudDone,
+                                contentDescription = "Google Cloud Sync",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = cloudAccount.displayName.ifBlank { "Google Account" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = cloudAccount.email ?: "Signed in with Google",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        StatusPill(
+                            label = if (cloudSyncStatus.isSyncing) "SYNCING" else "$linkedDeviceCount DEVICES",
+                            active = cloudSyncStatus.errorMessage == null
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenDevicesSync,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_open_devices_sync_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Devices,
+                            contentDescription = "Manage synced devices",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Multi-Device, Chrome & Desktop Sync")
+                        Spacer(modifier = Modifier.weight(1f))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open"
+                        )
+                    }
+                }
+            }
+        }
+
         // 0. App Launch Lock (4-Digit PIN or Password)
         item {
             val hasLock = uiState.settings.hasAppLock
@@ -144,7 +228,7 @@ fun SettingsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Lock,
-                                contentDescription = "SelfGuard App Lock",
+                                contentDescription = "AmarGuard App Lock",
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Column {
@@ -157,7 +241,7 @@ fun SettingsScreen(
                                     text = if (hasLock) {
                                         "Protected on load with ${uiState.settings.appLockType.label}"
                                     } else {
-                                        "Require a 4-digit PIN or password to open SelfGuard"
+                                        "Require a 4-digit PIN or password to open AmarGuard"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -378,7 +462,7 @@ fun SettingsScreen(
                                 val ok = GuardWidgetUpdater.requestPinShieldWidget(context)
                                 onWidgetPinFeedback(
                                     if (ok) "Confirm Shield & Streak widget on home screen."
-                                    else "Long-press your home screen -> Widgets -> SelfGuard."
+                                    else "Long-press your home screen -> Widgets -> AmarGuard."
                                 )
                             },
                             modifier = Modifier

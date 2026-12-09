@@ -195,7 +195,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = repository.requestOrUpdateSetting(
                 settingKey = "shieldEnabled",
-                label = if (enable) "Turn ON SelfGuard" else "Turn OFF SelfGuard"
+                label = if (enable) "Turn ON AmarGuard" else "Turn OFF AmarGuard"
             ) { it.copy(shieldEnabled = enable) }
             emitCooldownResult(res)
         }

@@ -80,7 +80,7 @@ fun AppLockLoadingVeil(modifier: Modifier = Modifier) {
         ) {
             Image(
                 painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
-                contentDescription = "SelfGuard",
+                contentDescription = "AmarGuard",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(72.dp)
@@ -153,7 +153,7 @@ fun AppLockGateScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
-                    contentDescription = "SelfGuard icon",
+                    contentDescription = "AmarGuard icon",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(82.dp)
@@ -183,7 +183,7 @@ fun AppLockGateScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "SelfGuard Locked",
+                    text = "AmarGuard Locked",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
@@ -351,7 +351,7 @@ fun AppLockGateScreen(
                         .testTag("app_lock_password_unlock_button")
                 ) {
                     Text(
-                        text = if (inCooldown) "Wait ${cooldownRemainingSecs}s" else "Unlock SelfGuard",
+                        text = if (inCooldown) "Wait ${cooldownRemainingSecs}s" else "Unlock AmarGuard",
                         fontWeight = FontWeight.Bold
                     )
                 }

@@ -110,7 +110,7 @@ fun TermsConsentScreen(
                             ) {
                                 Image(
                                     painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
-                                    contentDescription = "SelfGuard mascot logo",
+                                    contentDescription = "AmarGuard mascot logo",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -119,7 +119,7 @@ fun TermsConsentScreen(
                             }
 
                             Text(
-                                text = "Welcome to SelfGuard",
+                                text = "Welcome to AmarGuard",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.ExtraBold,
                                 textAlign = TextAlign.Center
@@ -139,7 +139,7 @@ fun TermsConsentScreen(
                     TermsClauseCard(
                         icon = Icons.Filled.Lock,
                         title = "On-Device Privacy First",
-                        body = "All app lock rules, website DNS filtering, Calm Mode timers, and streak tracking stay privately on your device. SelfGuard does not sell personal data or upload your activity."
+                        body = "All app lock rules, website DNS filtering, Calm Mode timers, and streak tracking stay privately under your account. AmarGuard does not sell personal data or upload your browsing activity."
                     )
                 }
 
@@ -155,7 +155,7 @@ fun TermsConsentScreen(
                     TermsClauseCard(
                         icon = Icons.Filled.VerifiedUser,
                         title = "Voluntary Focus Commitments",
-                        body = "When you turn on strict timers, Calm Mode Prevent Exit, or Anti-Uninstall shields, SelfGuard enforces those locks until the scheduled duration ends."
+                        body = "When you turn on strict timers, Calm Mode Prevent Exit, or Anti-Uninstall shields, AmarGuard enforces those locks until the scheduled duration ends."
                     )
                 }
 
@@ -187,7 +187,7 @@ fun TermsConsentScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "I have read and agree to the SelfGuard Terms & Conditions and Privacy Policy.",
+                                    text = "I have read and agree to the AmarGuard Terms & Conditions and Privacy Policy.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )

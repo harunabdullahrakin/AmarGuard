@@ -1,0 +1,435 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and synced AmarGuard protection settings shared across Android, Chrome Extension, Windows, macOS, and Linux devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google Sign-In."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Optional Google account email (strictly owner-only)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional Google profile photo URL."
+        },
+        "shieldEnabled": {
+          "type": "boolean",
+          "description": "Master AmarGuard protection switch."
+        },
+        "blockYoutubeShorts": {
+          "type": "boolean",
+          "description": "Block YouTube Shorts across Android and Chrome."
+        },
+        "blockFacebookReels": {
+          "type": "boolean",
+          "description": "Block Facebook Reels across Android and Chrome."
+        },
+        "blockInstagramReels": {
+          "type": "boolean",
+          "description": "Block Instagram Reels across Android and Chrome."
+        },
+        "blockTiktok": {
+          "type": "boolean",
+          "description": "Block TikTok across Android, Chrome, and desktop."
+        },
+        "blockSnapchatSpotlight": {
+          "type": "boolean",
+          "description": "Block Snapchat Spotlight."
+        },
+        "strictModeActive": {
+          "type": "boolean",
+          "description": "Strict commitment lock status."
+        },
+        "masterLockUntilMs": {
+          "type": "integer",
+          "description": "Epoch ms until strict master lock expires (0 if inactive)."
+        },
+        "calmModeActive": {
+          "type": "boolean",
+          "description": "Whether Calm Mode distraction-free focus session is active."
+        },
+        "calmModeUntilMs": {
+          "type": "integer",
+          "description": "Epoch ms until Calm Mode expires."
+        },
+        "calmPreventExit": {
+          "type": "boolean",
+          "description": "Prevent early exit from Calm Mode."
+        },
+        "dnsFilterProfile": {
+          "type": "string",
+          "enum": [
+            "CLEANBROWSING_FAMILY",
+            "CLEANBROWSING_ADULT",
+            "CLEANBROWSING_SECURITY",
+            "CLOUDFLARE_FAMILY",
+            "GOOGLE_STANDARD"
+          ],
+          "description": "Selected DNS protection profile."
+        },
+        "warningThreshold": {
+          "type": "integer",
+          "description": "Number of infraction warnings before auto lockdown (1..20)."
+        },
+        "lockdownDurationMinutes": {
+          "type": "integer",
+          "description": "Duration of auto lockdown in minutes (1..120)."
+        },
+        "streakStartMs": {
+          "type": "integer",
+          "description": "Epoch ms when the current clean focus streak started."
+        },
+        "bestStreakDays": {
+          "type": "integer",
+          "description": "Best recorded clean focus streak in days."
+        },
+        "totalBlocksCount": {
+          "type": "integer",
+          "description": "Total distraction blocks accumulated across devices."
+        },
+        "accountabilityPartnerName": {
+          "type": "string",
+          "description": "Optional accountability partner display name."
+        },
+        "accountabilityPartnerContact": {
+          "type": "string",
+          "description": "Optional accountability partner contact info."
+        },
+        "lastSyncedDeviceName": {
+          "type": "string",
+          "description": "Optional label of the most recent device to update settings."
+        },
+        "lastSyncedPlatform": {
+          "type": "string",
+          "enum": [
+            "ANDROID",
+            "CHROME_EXTENSION",
+            "WINDOWS",
+            "MACOS",
+            "LINUX"
+          ],
+          "description": "Optional platform of the most recent sync writer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp() on create."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp() on every write."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "shieldEnabled",
+        "blockYoutubeShorts",
+        "blockFacebookReels",
+        "blockInstagramReels",
+        "blockTiktok",
+        "blockSnapchatSpotlight",
+        "strictModeActive",
+        "masterLockUntilMs",
+        "calmModeActive",
+        "calmModeUntilMs",
+        "calmPreventExit",
+        "dnsFilterProfile",
+        "warningThreshold",
+        "lockdownDurationMinutes",
+        "streakStartMs",
+        "bestStreakDays",
+        "totalBlocksCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudWebRule": {
+      "title": "CloudWebRule",
+      "description": "Synced domain, IP address, or keyword block rule enforced on Android, Chrome Extension, Windows, macOS, and Linux.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "pattern": {
+          "type": "string",
+          "description": "Normalized domain, IPv4 address, or keyword."
+        },
+        "ruleType": {
+          "type": "string",
+          "enum": [
+            "DOMAIN",
+            "IP_ADDRESS",
+            "KEYWORD"
+          ],
+          "description": "Rule match type."
+        },
+        "category": {
+          "type": "string",
+          "description": "Category label such as Custom or Distraction."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the block rule is currently enforced."
+        },
+        "lockedUntilMs": {
+          "type": "integer",
+          "description": "Epoch ms until rule modification is unlocked."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "description": "Original client creation timestamp in epoch ms."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "pattern",
+        "ruleType",
+        "category",
+        "enabled",
+        "lockedUntilMs",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudLockedApp": {
+      "title": "CloudLockedApp",
+      "description": "Synced locked application rule for Android package names or Windows, macOS, and Linux desktop processes.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "ANDROID",
+            "WINDOWS",
+            "MACOS",
+            "LINUX"
+          ],
+          "description": "Target OS platform for this app lock."
+        },
+        "appIdentifier": {
+          "type": "string",
+          "description": "Android package name or desktop process/executable name (e.g. discord.exe, Discord, steam)."
+        },
+        "appName": {
+          "type": "string",
+          "description": "Human-readable app display name."
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "Whether the app is actively locked."
+        },
+        "lockedUntilMs": {
+          "type": "integer",
+          "description": "Epoch ms until lock expires (0 means indefinite)."
+        },
+        "strictLocked": {
+          "type": "boolean",
+          "description": "Prevents shortening or unlocking before expiry."
+        },
+        "blockReinstall": {
+          "type": "boolean",
+          "description": "Persists lock if app is uninstalled and reinstalled."
+        },
+        "unlockCooldownMinutes": {
+          "type": "integer",
+          "description": "Optional cooldown wait in minutes before unlocking."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "description": "Original client creation timestamp in epoch ms."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "platform",
+        "appIdentifier",
+        "appName",
+        "locked",
+        "lockedUntilMs",
+        "strictLocked",
+        "blockReinstall",
+        "unlockCooldownMinutes",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedDevice": {
+      "title": "SyncedDevice",
+      "description": "Registered Android, Chrome Extension, Windows, macOS, or Linux device linked to the user's Google account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Readable device name (e.g. Pixel 9, Chrome on Mac, Ubuntu Desktop)."
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "ANDROID",
+            "CHROME_EXTENSION",
+            "WINDOWS",
+            "MACOS",
+            "LINUX"
+          ],
+          "description": "Device platform identifier."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Installed AmarGuard version string."
+        },
+        "shieldActive": {
+          "type": "boolean",
+          "description": "Whether AmarGuard shield is currently enforcing on this device."
+        },
+        "lastSeenMs": {
+          "type": "integer",
+          "description": "Last heartbeat timestamp in epoch ms."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "deviceName",
+        "platform",
+        "appVersion",
+        "shieldActive",
+        "lastSeenMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudGuardEvent": {
+      "title": "CloudGuardEvent",
+      "description": "Append-only cross-device guard event record for multi-device stats and accountability.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "ANDROID",
+            "CHROME_EXTENSION",
+            "WINDOWS",
+            "MACOS",
+            "LINUX"
+          ],
+          "description": "Platform where the event originated."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Device label where the event originated."
+        },
+        "eventType": {
+          "type": "string",
+          "description": "GuardEventType enum name."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short human-readable event title."
+        },
+        "detail": {
+          "type": "string",
+          "description": "Event detail message."
+        },
+        "timestampMs": {
+          "type": "integer",
+          "description": "Client event timestamp in epoch ms."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "platform",
+        "deviceName",
+        "eventType",
+        "title",
+        "detail",
+        "timestampMs",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and cross-device AmarGuard settings document."
+    },
+    "/users/{userId}/web_rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/CloudWebRule" },
+      "description": "Cross-device website, IP, and keyword blocklist rules."
+    },
+    "/users/{userId}/locked_apps/{appId}": {
+      "schema": { "$ref": "#/entities/CloudLockedApp" },
+      "description": "Cross-device locked Android packages and Windows, macOS, and Linux desktop processes."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/SyncedDevice" },
+      "description": "Linked devices synced under the user's Google account."
+    },
+    "/users/{userId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CloudGuardEvent" },
+      "description": "Cross-device guard block and lockdown events."
+    }
+  }
+}

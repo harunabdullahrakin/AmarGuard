@@ -53,7 +53,7 @@ class GuardVpnService : VpnService() {
         if (running) return
         val snapshot = SelfGuardApplication.instance.repository.snapshot.value
         val builder = Builder()
-            .setSession("SelfGuard DNS & IP Shield")
+            .setSession("AmarGuard DNS & IP Shield")
             .addAddress(VIRTUAL_TUN_IP, 32)
             .addDnsServer(VIRTUAL_DNS_IP)
             .addRoute(VIRTUAL_DNS_IP, 32)
@@ -324,7 +324,7 @@ class GuardVpnService : VpnService() {
         )
         return NotificationCompat.Builder(this, SelfGuardApplication.CHANNEL_GUARD_STATUS)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("SelfGuard DNS & IP Shield")
+            .setContentTitle("AmarGuard DNS & IP Shield")
             .setContentText("Active filter: $profile")
             .setOngoing(true)
             .setContentIntent(pending)

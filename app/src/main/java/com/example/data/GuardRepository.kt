@@ -996,4 +996,125 @@ class GuardRepository(
     suspend fun clearLogs() {
         eventDao.clearAll()
     }
+
+    suspend fun getAllLockedAppsOnce(): List<LockedAppEntity> = lockedAppDao.getAllOnce()
+
+    suspend fun getAllWebRulesOnce(): List<BlockedWebRuleEntity> = webRuleDao.getAllOnce()
+
+    suspend fun applyRemoteCloudProfile(profile: CloudUserProfile) {
+        preferences.update { current ->
+            val remoteDns = profile.resolvedDnsProfile()
+            val mergedBestStreak = maxOf(current.bestStreakDays, profile.bestStreakDays)
+            val mergedBlocks = maxOf(current.totalBlocksCount, profile.totalBlocksCount)
+            val mergedStreakStart = when {
+                profile.streakStartMs > 0L && current.streakStartMs == 0L -> profile.streakStartMs
+                profile.streakStartMs > 0L -> profile.streakStartMs
+                else -> current.streakStartMs
+            }
+            val next = current.copy(
+                shieldEnabled = profile.shieldEnabled,
+                blockYoutubeShorts = profile.blockYoutubeShorts,
+                blockFacebookReels = profile.blockFacebookReels,
+                blockInstagramReels = profile.blockInstagramReels,
+                blockTiktok = profile.blockTiktok,
+                blockSnapchatSpotlight = profile.blockSnapchatSpotlight,
+                strictModeActive = profile.strictModeActive,
+                masterLockUntilMs = profile.masterLockUntilMs,
+                calmModeActive = profile.calmModeActive,
+                calmModeUntilMs = profile.calmModeUntilMs,
+                calmPreventExit = profile.calmPreventExit,
+                dnsFilterProfile = remoteDns,
+                warningThreshold = profile.warningThreshold.coerceIn(1, 20),
+                lockdownDurationMinutes = profile.lockdownDurationMinutes.coerceIn(1, 120),
+                streakStartMs = mergedStreakStart,
+                bestStreakDays = mergedBestStreak,
+                totalBlocksCount = mergedBlocks,
+                accountabilityPartnerName = profile.accountabilityPartnerName ?: current.accountabilityPartnerName,
+                accountabilityPartnerContact = profile.accountabilityPartnerContact ?: current.accountabilityPartnerContact
+            )
+            next
+        }
+    }
+
+    suspend fun applyRemoteCloudWebRules(remoteRules: List<CloudWebRule>) {
+        if (remoteRules.isEmpty()) return
+        val localExisting = webRuleDao.getAllOnce()
+        val localByKey = localExisting.associateBy { "${it.ruleType.name}|${it.pattern.lowercase()}" }
+        val remoteKeys = HashSet<String>(remoteRules.size)
+
+        for (remote in remoteRules) {
+            val type = remote.resolvedRuleType()
+            val cleanPattern = remote.pattern.trim().lowercase()
+            if (cleanPattern.isBlank()) continue
+            val key = "${type.name}|$cleanPattern"
+            remoteKeys.add(key)
+            val existing = localByKey[key]
+            val target = BlockedWebRuleEntity(
+                id = existing?.id ?: 0L,
+                pattern = cleanPattern,
+                ruleType = type,
+                category = remote.category.ifBlank { "Custom" },
+                isEnabled = remote.enabled,
+                lockedUntilMs = remote.lockedUntilMs,
+                createdAtMs = if (remote.createdAtMs > 0L) remote.createdAtMs else (existing?.createdAtMs ?: System.currentTimeMillis())
+            )
+            if (existing == null ||
+                existing.isEnabled != target.isEnabled ||
+                existing.category != target.category ||
+                existing.lockedUntilMs != target.lockedUntilMs
+            ) {
+                webRuleDao.upsert(target)
+            }
+        }
+
+        // Remove local rules that were deleted on another synced device
+        for (local in localExisting) {
+            val key = "${local.ruleType.name}|${local.pattern.lowercase()}"
+            if (key !in remoteKeys) {
+                webRuleDao.deleteById(local.id)
+            }
+        }
+    }
+
+    suspend fun applyRemoteAndroidLockedApps(remoteApps: List<CloudLockedApp>) {
+        val androidRemote = remoteApps.filter { it.resolvedPlatform() == DevicePlatform.ANDROID }
+        if (androidRemote.isEmpty()) return
+        val localExisting = lockedAppDao.getAllOnce()
+        val localByPkg = localExisting.associateBy { it.packageName }
+        val remotePkgs = HashSet<String>(androidRemote.size)
+
+        for (remote in androidRemote) {
+            val pkg = remote.appIdentifier.trim()
+            if (pkg.isBlank()) continue
+            remotePkgs.add(pkg)
+            val existing = localByPkg[pkg]
+            val target = LockedAppEntity(
+                packageName = pkg,
+                appName = remote.appName.ifBlank { existing?.appName ?: pkg },
+                isLocked = remote.locked,
+                lockedUntilMs = remote.lockedUntilMs,
+                isStrictLocked = remote.strictLocked,
+                blockInstalledReinstall = remote.blockReinstall,
+                unlockCooldownMinutes = remote.unlockCooldownMinutes.coerceIn(0, 1440),
+                createdAtMs = if (remote.createdAtMs > 0L) remote.createdAtMs else (existing?.createdAtMs ?: System.currentTimeMillis()),
+                lastTriggeredMs = existing?.lastTriggeredMs ?: 0L,
+                attemptCount = existing?.attemptCount ?: 0
+            )
+            if (existing == null ||
+                existing.isLocked != target.isLocked ||
+                existing.lockedUntilMs != target.lockedUntilMs ||
+                existing.isStrictLocked != target.isStrictLocked ||
+                existing.blockInstalledReinstall != target.blockInstalledReinstall ||
+                existing.unlockCooldownMinutes != target.unlockCooldownMinutes
+            ) {
+                lockedAppDao.upsert(target)
+            }
+        }
+
+        for (local in localExisting) {
+            if (local.packageName !in remotePkgs) {
+                lockedAppDao.deleteByPackage(local.packageName)
+            }
+        }
+    }
 }

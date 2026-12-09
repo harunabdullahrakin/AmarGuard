@@ -112,7 +112,7 @@ fun PermissionGateScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Image(
                                         painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
-                                        contentDescription = "SelfGuard mascot logo",
+                                        contentDescription = "AmarGuard mascot logo",
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(RoundedCornerShape(14.dp)),
@@ -121,7 +121,7 @@ fun PermissionGateScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column {
                                         Text(
-                                            text = "SelfGuard Setup",
+                                            text = "AmarGuard Setup",
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold
                                         )

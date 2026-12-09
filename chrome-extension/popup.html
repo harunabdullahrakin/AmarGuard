@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AmarGuard Focus Shield</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <div class="shield-badge">AG</div>
+        <div>
+          <h1>AmarGuard</h1>
+          <p id="syncMeta" class="muted">Multi-Device Sync</p>
+        </div>
+      </div>
+      <span id="statusPill" class="pill">OFFLINE</span>
+    </header>
+
+    <main id="signedOutView" class="panel hidden">
+      <p class="lead">
+        Sign in with the same Google account used on your AmarGuard Android or Desktop app to sync blocked websites, YouTube Shorts, and Reels shields automatically.
+      </p>
+      <div class="field-group">
+        <label for="apiKeyInput">Firebase Web API Key</label>
+        <input id="apiKeyInput" type="password" placeholder="AIza..." />
+      </div>
+      <div class="field-group">
+        <label for="oauthClientInput">Google OAuth Client ID</label>
+        <input id="oauthClientInput" type="text" placeholder="...apps.googleusercontent.com" />
+      </div>
+      <button id="saveConfigBtn" class="btn secondary">Save Config</button>
+      <button id="signInBtn" class="btn primary">Sign in with Google</button>
+      <p id="authError" class="error hidden"></p>
+    </main>
+
+    <main id="signedInView" class="panel hidden">
+      <section class="account-row">
+        <div>
+          <strong id="userName">User</strong>
+          <div id="userEmail" class="muted small"></div>
+        </div>
+        <div class="row-actions">
+          <button id="syncBtn" class="btn small secondary">Sync</button>
+          <button id="signOutBtn" class="btn small danger">Sign Out</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <label class="toggle-row">
+          <span>Master Focus Shield</span>
+          <input type="checkbox" id="toggleShield" />
+        </label>
+        <label class="toggle-row">
+          <span>Block YouTube Shorts</span>
+          <input type="checkbox" id="toggleYtShorts" />
+        </label>
+        <label class="toggle-row">
+          <span>Block Instagram Reels</span>
+          <input type="checkbox" id="toggleIgReels" />
+        </label>
+        <label class="toggle-row">
+          <span>Block Facebook Reels</span>
+          <input type="checkbox" id="toggleFbReels" />
+        </label>
+        <label class="toggle-row">
+          <span>Block TikTok</span>
+          <input type="checkbox" id="toggleTiktok" />
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="section-title">Sync Website / Keyword Block</div>
+        <button id="blockCurrentBtn" class="btn secondary full">Block Current Tab Domain</button>
+        <div class="add-row">
+          <input id="ruleInput" type="text" placeholder="e.g. reddit.com" />
+          <select id="ruleTypeSelect">
+            <option value="DOMAIN">Domain</option>
+            <option value="KEYWORD">Keyword</option>
+            <option value="IP_ADDRESS">IP</option>
+          </select>
+          <button id="addRuleBtn" class="btn primary small">Add</button>
+        </div>
+        <ul id="rulesList" class="rules-list"></ul>
+      </section>
+      <p id="statusMsg" class="muted small"></p>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

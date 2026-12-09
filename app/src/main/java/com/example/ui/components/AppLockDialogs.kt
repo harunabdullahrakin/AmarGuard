@@ -81,7 +81,7 @@ fun AppLockSetupDialog(
             )
         },
         title = {
-            Text(if (hasExistingLock) "Change App Lock" else "Set SelfGuard Lock")
+            Text(if (hasExistingLock) "Change App Lock" else "Set AmarGuard Lock")
         },
         text = {
             Column(
@@ -266,7 +266,7 @@ fun AppLockDisableDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Enter your current ${lockType.label} to remove SelfGuard's launch lock.",
+                    text = "Enter your current ${lockType.label} to remove AmarGuard's launch lock.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 OutlinedTextField(

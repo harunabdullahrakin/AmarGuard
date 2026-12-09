@@ -1,6 +1,6 @@
 {
-  "name": "SelfGuard",
-  "description": "Strict self-guard focus lock with app blocking, Shorts/Reels filter, website and IP shield, anti-tamper protection, and warning lockdown.",
+  "name": "AmarGuard",
+  "description": "AmarGuard multi-device focus shield with app blocking, Shorts/Reels filter, website and IP shield, anti-tamper protection, and Google Sign-In cloud sync across Android, Chrome, Windows, macOS, and Linux.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

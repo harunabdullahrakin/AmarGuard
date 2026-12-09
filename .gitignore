@@ -17,3 +17,7 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+*-debug.log
+node_modules/
+desktop-app/dist/
+

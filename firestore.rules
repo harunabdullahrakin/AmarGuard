@@ -1,0 +1,317 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny everything unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPlatform(platform) {
+      return platform is string && platform in ['ANDROID', 'CHROME_EXTENSION', 'WINDOWS', 'MACOS', 'LINUX'];
+    }
+
+    function isValidAppPlatform(platform) {
+      return platform is string && platform in ['ANDROID', 'WINDOWS', 'MACOS', 'LINUX'];
+    }
+
+    function isValidDnsProfile(profile) {
+      return profile is string && profile in [
+        'CLEANBROWSING_FAMILY',
+        'CLEANBROWSING_ADULT',
+        'CLEANBROWSING_SECURITY',
+        'CLOUDFLARE_FAMILY',
+        'GOOGLE_STANDARD'
+      ];
+    }
+
+    function isValidWebRuleType(ruleType) {
+      return ruleType is string && ruleType in ['DOMAIN', 'IP_ADDRESS', 'KEYWORD'];
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Entity Validation Helpers ---
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 200)) &&
+        (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        data.shieldEnabled is bool &&
+        data.blockYoutubeShorts is bool &&
+        data.blockFacebookReels is bool &&
+        data.blockInstagramReels is bool &&
+        data.blockTiktok is bool &&
+        data.blockSnapchatSpotlight is bool &&
+        data.strictModeActive is bool &&
+        data.masterLockUntilMs is int && data.masterLockUntilMs >= 0 &&
+        data.calmModeActive is bool &&
+        data.calmModeUntilMs is int && data.calmModeUntilMs >= 0 &&
+        data.calmPreventExit is bool &&
+        isValidDnsProfile(data.dnsFilterProfile) &&
+        data.warningThreshold is int && data.warningThreshold >= 1 && data.warningThreshold <= 20 &&
+        data.lockdownDurationMinutes is int && data.lockdownDurationMinutes >= 1 && data.lockdownDurationMinutes <= 120 &&
+        data.streakStartMs is int && data.streakStartMs >= 0 &&
+        data.bestStreakDays is int && data.bestStreakDays >= 0 && data.bestStreakDays <= 36500 &&
+        data.totalBlocksCount is int && data.totalBlocksCount >= 0 &&
+        (!('accountabilityPartnerName' in data) || data.accountabilityPartnerName == null || (data.accountabilityPartnerName is string && data.accountabilityPartnerName.size() <= 100)) &&
+        (!('accountabilityPartnerContact' in data) || data.accountabilityPartnerContact == null || (data.accountabilityPartnerContact is string && data.accountabilityPartnerContact.size() <= 120)) &&
+        (!('lastSyncedDeviceName' in data) || data.lastSyncedDeviceName == null || (data.lastSyncedDeviceName is string && data.lastSyncedDeviceName.size() <= 100)) &&
+        (!('lastSyncedPlatform' in data) || data.lastSyncedPlatform == null || isValidPlatform(data.lastSyncedPlatform)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudWebRule(data, userId) {
+      return data.userId == userId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.pattern is string && data.pattern.size() >= 1 && data.pattern.size() <= 255 &&
+        isValidWebRuleType(data.ruleType) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.enabled is bool &&
+        data.lockedUntilMs is int && data.lockedUntilMs >= 0 &&
+        data.createdAtMs is int && data.createdAtMs >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudLockedApp(data, userId) {
+      return data.userId == userId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        isValidAppPlatform(data.platform) &&
+        data.appIdentifier is string && data.appIdentifier.size() >= 1 && data.appIdentifier.size() <= 180 &&
+        data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 120 &&
+        data.locked is bool &&
+        data.lockedUntilMs is int && data.lockedUntilMs >= 0 &&
+        data.strictLocked is bool &&
+        data.blockReinstall is bool &&
+        data.unlockCooldownMinutes is int && data.unlockCooldownMinutes >= 0 && data.unlockCooldownMinutes <= 1440 &&
+        data.createdAtMs is int && data.createdAtMs >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSyncedDevice(data, userId) {
+      return data.userId == userId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+        isValidPlatform(data.platform) &&
+        data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 40 &&
+        data.shieldActive is bool &&
+        data.lastSeenMs is int && data.lastSeenMs >= 0 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudGuardEvent(data, userId) {
+      return data.userId == userId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        isValidPlatform(data.platform) &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 100 &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 60 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.detail is string && data.detail.size() <= 300 &&
+        data.timestampMs is int && data.timestampMs >= 0 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    // --- Collection Match Blocks ---
+
+    match /users/{userId} {
+      // Owner-only read/get (PII isolation: email/profile never readable by other users)
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'shieldEnabled', 'blockYoutubeShorts',
+          'blockFacebookReels', 'blockInstagramReels', 'blockTiktok',
+          'blockSnapchatSpotlight', 'strictModeActive', 'masterLockUntilMs',
+          'calmModeActive', 'calmModeUntilMs', 'calmPreventExit',
+          'dnsFilterProfile', 'warningThreshold', 'lockdownDurationMinutes',
+          'streakStartMs', 'bestStreakDays', 'totalBlocksCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'email', 'photoUrl', 'shieldEnabled',
+          'blockYoutubeShorts', 'blockFacebookReels', 'blockInstagramReels',
+          'blockTiktok', 'blockSnapchatSpotlight', 'strictModeActive',
+          'masterLockUntilMs', 'calmModeActive', 'calmModeUntilMs',
+          'calmPreventExit', 'dnsFilterProfile', 'warningThreshold',
+          'lockdownDurationMinutes', 'streakStartMs', 'bestStreakDays',
+          'totalBlocksCount', 'accountabilityPartnerName',
+          'accountabilityPartnerContact', 'lastSyncedDeviceName',
+          'lastSyncedPlatform', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          // Action: Update synced profile or protection settings
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'email', 'photoUrl', 'shieldEnabled',
+            'blockYoutubeShorts', 'blockFacebookReels', 'blockInstagramReels',
+            'blockTiktok', 'blockSnapchatSpotlight', 'strictModeActive',
+            'masterLockUntilMs', 'calmModeActive', 'calmModeUntilMs',
+            'calmPreventExit', 'dnsFilterProfile', 'warningThreshold',
+            'lockdownDurationMinutes', 'streakStartMs', 'bestStreakDays',
+            'totalBlocksCount', 'accountabilityPartnerName',
+            'accountabilityPartnerContact', 'lastSyncedDeviceName',
+            'lastSyncedPlatform', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Subcollection: Cross-device Web / IP / Keyword Blocklist Rules
+      match /web_rules/{ruleId} {
+        allow get: if isOwner(userId) && isValidId(ruleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          isValidCloudWebRule(incoming(), userId) &&
+          incoming().keys().hasAll([
+            'userId', 'pattern', 'ruleType', 'category', 'enabled',
+            'lockedUntilMs', 'createdAtMs', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'pattern', 'ruleType', 'category', 'enabled',
+            'lockedUntilMs', 'createdAtMs', 'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwner(userId) &&
+          isValidId(ruleId) &&
+          isValidCloudWebRule(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Toggle or update web rule metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'pattern', 'ruleType', 'category', 'enabled', 'lockedUntilMs', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(ruleId);
+      }
+
+      // Subcollection: Cross-device Locked Apps (Android, Windows, macOS, Linux)
+      match /locked_apps/{appId} {
+        allow get: if isOwner(userId) && isValidId(appId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(appId) &&
+          isValidCloudLockedApp(incoming(), userId) &&
+          incoming().keys().hasAll([
+            'userId', 'platform', 'appIdentifier', 'appName', 'locked',
+            'lockedUntilMs', 'strictLocked', 'blockReinstall',
+            'unlockCooldownMinutes', 'createdAtMs', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'platform', 'appIdentifier', 'appName', 'locked',
+            'lockedUntilMs', 'strictLocked', 'blockReinstall',
+            'unlockCooldownMinutes', 'createdAtMs', 'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwner(userId) &&
+          isValidId(appId) &&
+          isValidCloudLockedApp(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().platform == existing().platform &&
+          incoming().appIdentifier == existing().appIdentifier &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Update app lock duration or strict parameters
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'appName', 'locked', 'lockedUntilMs', 'strictLocked',
+              'blockReinstall', 'unlockCooldownMinutes', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(appId);
+      }
+
+      // Subcollection: Linked Devices (Android, Chrome Extension, Windows, macOS, Linux)
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(deviceId) &&
+          isValidSyncedDevice(incoming(), userId) &&
+          incoming().keys().hasAll([
+            'userId', 'deviceName', 'platform', 'appVersion',
+            'shieldActive', 'lastSeenMs', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'deviceName', 'platform', 'appVersion',
+            'shieldActive', 'lastSeenMs', 'createdAt', 'updatedAt'
+          ]);
+
+        allow update: if isOwner(userId) &&
+          isValidId(deviceId) &&
+          isValidSyncedDevice(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().platform == existing().platform &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Device heartbeat and shield status update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deviceName', 'appVersion', 'shieldActive', 'lastSeenMs', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      // Subcollection: Cross-device Guard Events (append-only audit log)
+      match /events/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(eventId) &&
+          isValidCloudGuardEvent(incoming(), userId) &&
+          incoming().keys().hasAll([
+            'userId', 'platform', 'deviceName', 'eventType',
+            'title', 'detail', 'timestampMs', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'platform', 'deviceName', 'eventType',
+            'title', 'detail', 'timestampMs', 'createdAt'
+          ]);
+
+        // Audit logs are immutable once written
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(eventId);
+      }
+    }
+  }
+}

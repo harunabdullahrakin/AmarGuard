@@ -29,7 +29,7 @@ class GuardDeviceAdminReceiver : DeviceAdminReceiver() {
                 if (settings.antiSettingsView && settings.shieldEnabled) {
                     app.overlayManager.showBlockOverlay(
                         title = "Anti-Uninstall Protection",
-                        subtitle = "Turn off SelfGuard or wait for active focus timers before deactivating Device Admin.",
+                        subtitle = "Turn off AmarGuard or wait for active focus timers before deactivating Device Admin.",
                         lockedUntilMs = settings.masterLockUntilMs,
                         warningCount = settings.warningCount,
                         warningThreshold = settings.warningThreshold
@@ -37,7 +37,7 @@ class GuardDeviceAdminReceiver : DeviceAdminReceiver() {
                     app.repository.recordInfractionAndCheckLockdown(
                         eventType = GuardEventType.SETTINGS_TAMPER_BLOCKED,
                         title = "Device Admin Deactivation Attempt",
-                        detail = "Blocked attempt to disable SelfGuard Device Admin."
+                        detail = "Blocked attempt to disable AmarGuard Device Admin."
                     )
                 }
             } finally {
