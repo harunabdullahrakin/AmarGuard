@@ -2,12 +2,17 @@
   "name": "amarguard-desktop",
   "version": "1.0.0",
   "description": "AmarGuard Desktop Focus Shield for Windows, macOS, and Linux — syncs blocked apps, websites, Shorts/Reels rules, and Calm Mode with AmarGuard Android and Chrome via Google Sign-In.",
+  "homepage": "https://github.com/harunabdullahrakin/selfguard",
+  "author": {
+    "name": "AmarGuard",
+    "email": "support@amarguard.app"
+  },
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win nsis",
-    "build:mac": "electron-builder --mac dmg zip",
-    "build:linux": "electron-builder --linux AppImage deb"
+    "build:win": "electron-builder --win nsis --publish never",
+    "build:mac": "electron-builder --mac dmg zip --publish never",
+    "build:linux": "electron-builder --linux AppImage deb --publish never"
   },
   "dependencies": {},
   "devDependencies": {
@@ -53,6 +58,7 @@
     },
     "linux": {
       "category": "Utility",
+      "maintainer": "AmarGuard <support@amarguard.app>",
       "target": [
         {
           "target": "AppImage",
