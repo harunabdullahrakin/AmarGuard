@@ -21,6 +21,13 @@ enum class GuardEventType {
     URGE_SHIELD_ACTIVATED
 }
 
+enum class PendingActionType {
+    UNLOCK_APP,
+    DISABLE_SETTING,
+    DISABLE_WEB_RULE,
+    DELETE_WEB_RULE
+}
+
 @Entity(tableName = "locked_apps")
 data class LockedAppEntity(
     @PrimaryKey val packageName: String,
@@ -29,6 +36,7 @@ data class LockedAppEntity(
     val lockedUntilMs: Long = 0L,
     val isStrictLocked: Boolean = true,
     val blockInstalledReinstall: Boolean = true,
+    val unlockCooldownMinutes: Int = 0,
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastTriggeredMs: Long = 0L,
     val attemptCount: Int = 0
@@ -43,6 +51,17 @@ data class BlockedWebRuleEntity(
     val isEnabled: Boolean = true,
     val lockedUntilMs: Long = 0L,
     val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "pending_changes")
+data class PendingChangeEntity(
+    @PrimaryKey val id: String,
+    val actionType: PendingActionType,
+    val targetKey: String,
+    val targetLabel: String,
+    val requestedAtMs: Long,
+    val readyAtMs: Long,
+    val notified: Boolean = false
 )
 
 @Entity(tableName = "guard_events")
@@ -77,7 +96,13 @@ data class GuardSettingsState(
     val totalLockdownsTriggered: Int = 0,
     val totalBlocksCount: Int = 0,
     val urgeShieldActive: Boolean = false,
-    val darkModePreferred: Boolean = true
+    val darkModePreferred: Boolean = true,
+    val scheduleEnabled: Boolean = false,
+    val scheduleStartMinutes: Int = 9 * 60,
+    val scheduleEndMinutes: Int = 17 * 60,
+    val challengeLockEnabled: Boolean = true,
+    val settingChangeCooldownEnabled: Boolean = false,
+    val settingChangeCooldownMinutes: Int = 15
 )
 
 data class InstalledAppInfo(

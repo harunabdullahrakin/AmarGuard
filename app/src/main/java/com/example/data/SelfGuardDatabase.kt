@@ -24,6 +24,13 @@ class GuardTypeConverters {
     @TypeConverter
     fun toGuardEventType(value: String): GuardEventType =
         runCatching { GuardEventType.valueOf(value) }.getOrDefault(GuardEventType.APP_BLOCKED)
+
+    @TypeConverter
+    fun fromPendingActionType(value: PendingActionType): String = value.name
+
+    @TypeConverter
+    fun toPendingActionType(value: String): PendingActionType =
+        runCatching { PendingActionType.valueOf(value) }.getOrDefault(PendingActionType.UNLOCK_APP)
 }
 
 @Dao
@@ -52,6 +59,9 @@ interface BlockedWebRuleDao {
     @Query("SELECT * FROM blocked_web_rules ORDER BY isEnabled DESC, createdAtMs DESC")
     fun observeAll(): Flow<List<BlockedWebRuleEntity>>
 
+    @Query("SELECT * FROM blocked_web_rules WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): BlockedWebRuleEntity?
+
     @Query("SELECT COUNT(*) FROM blocked_web_rules")
     suspend fun count(): Int
 
@@ -63,6 +73,27 @@ interface BlockedWebRuleDao {
 
     @Query("DELETE FROM blocked_web_rules WHERE id = :id")
     suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface PendingChangeDao {
+    @Query("SELECT * FROM pending_changes ORDER BY readyAtMs ASC")
+    fun observeAll(): Flow<List<PendingChangeEntity>>
+
+    @Query("SELECT * FROM pending_changes WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): PendingChangeEntity?
+
+    @Query("SELECT * FROM pending_changes WHERE notified = 0 AND readyAtMs <= :nowMs")
+    suspend fun getDueUnnotified(nowMs: Long): List<PendingChangeEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PendingChangeEntity)
+
+    @Query("UPDATE pending_changes SET notified = 1 WHERE id = :id")
+    suspend fun markNotified(id: String)
+
+    @Query("DELETE FROM pending_changes WHERE id = :id")
+    suspend fun deleteById(id: String)
 }
 
 @Dao
@@ -78,13 +109,19 @@ interface GuardEventDao {
 }
 
 @Database(
-    entities = [LockedAppEntity::class, BlockedWebRuleEntity::class, GuardEventEntity::class],
-    version = 1,
+    entities = [
+        LockedAppEntity::class,
+        BlockedWebRuleEntity::class,
+        PendingChangeEntity::class,
+        GuardEventEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(GuardTypeConverters::class)
 abstract class SelfGuardDatabase : RoomDatabase() {
     abstract fun lockedAppDao(): LockedAppDao
     abstract fun blockedWebRuleDao(): BlockedWebRuleDao
+    abstract fun pendingChangeDao(): PendingChangeDao
     abstract fun guardEventDao(): GuardEventDao
 }

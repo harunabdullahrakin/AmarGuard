@@ -1,22 +1,29 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -26,6 +33,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -37,17 +45,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
+import com.example.data.GuardDecisionEngine
 import com.example.data.LockPresetDuration
+import com.example.data.PendingChangeEntity
 import com.example.ui.theme.JetBrainsMonoFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun StatusPill(
@@ -81,9 +102,158 @@ fun StatusPill(
 }
 
 @Composable
+fun AppPackageIcon(
+    packageName: String,
+    appName: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp,
+    highlighted: Boolean = false
+) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, packageName) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val drawable = context.packageManager.getApplicationIcon(packageName)
+                drawable.toBitmap(width = 128, height = 128).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap!!,
+            contentDescription = "$appName icon",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(12.dp))
+        )
+    } else {
+        Surface(
+            modifier = modifier.size(size),
+            shape = RoundedCornerShape(12.dp),
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHighest
+            }
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = appName.take(1).uppercase(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (highlighted) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PendingChangesCard(
+    pendingChanges: List<PendingChangeEntity>,
+    nowMs: Long,
+    onConfirmReady: (PendingChangeEntity) -> Unit,
+    onCancel: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (pendingChanges.isEmpty()) return
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.HourglassTop,
+                    contentDescription = "Pending cooldowns",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Cooldown Queue",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            pendingChanges.forEach { item ->
+                val isReady = nowMs >= item.readyAtMs
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.targetLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isReady) {
+                                    "Ready to unlock"
+                                } else {
+                                    GuardDecisionEngine.formatRemainingTime(item.readyAtMs, nowMs)
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                color = if (isReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        if (isReady) {
+                            Button(
+                                onClick = { onConfirmReady(item) },
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("apply_pending_${item.id}"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Unlock")
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        IconButton(
+                            onClick = { onCancel(item.id) },
+                            modifier = Modifier.testTag("cancel_pending_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cancel cooldown for ${item.targetLabel}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun PermissionRowItem(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     icon: ImageVector,
     granted: Boolean,
     tag: String,
@@ -125,11 +295,13 @@ fun PermissionRowItem(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(8.dp))
             if (granted) {
@@ -156,12 +328,12 @@ fun PermissionRowItem(
 @Composable
 fun ShieldToggleCard(
     title: String,
-    description: String,
     icon: ImageVector,
     checked: Boolean,
     lockedByStrictMode: Boolean,
     tag: String,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    description: String? = null
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -201,12 +373,14 @@ fun ShieldToggleCard(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!description.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(10.dp))
             Switch(
@@ -222,19 +396,20 @@ fun ShieldToggleCard(
 @Composable
 fun DurationPickerDialog(
     title: String,
-    subtitle: String,
     showStrictOptions: Boolean,
     confirmLabel: String,
     onDismiss: () -> Unit,
-    onConfirm: (durationMs: Long, strict: Boolean, persistReinstall: Boolean) -> Unit
+    onConfirm: (durationMs: Long, strict: Boolean, persistReinstall: Boolean, unlockCooldownMinutes: Int) -> Unit,
+    subtitle: String? = null
 ) {
-    var selectedPresetIndex by remember { mutableIntStateOf(1) } // Default 1 Day
+    var selectedPresetIndex by remember { mutableIntStateOf(1) }
     var useCustom by remember { mutableStateOf(false) }
     var customDays by remember { mutableStateOf("0") }
     var customHours by remember { mutableStateOf("2") }
     var customMinutes by remember { mutableStateOf("0") }
     var strictLock by remember { mutableStateOf(true) }
     var persistReinstall by remember { mutableStateOf(true) }
+    var unlockCooldownMinutes by remember { mutableIntStateOf(0) }
 
     val computedDurationMs = remember(
         selectedPresetIndex,
@@ -258,18 +433,20 @@ fun DurationPickerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge
-            )
+            Text(text = title, style = MaterialTheme.typography.titleLarge)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -282,12 +459,7 @@ fun DurationPickerDialog(
                                 useCustom = false
                                 selectedPresetIndex = index
                             },
-                            label = {
-                                Text(
-                                    text = preset.label,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            },
+                            label = { Text(preset.label, style = MaterialTheme.typography.labelLarge) },
                             modifier = Modifier.testTag("preset_duration_${preset.shortLabel}")
                         )
                     }
@@ -310,9 +482,7 @@ fun DurationPickerDialog(
                             label = { Text("Days") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("custom_days_input")
+                            modifier = Modifier.weight(1f).testTag("custom_days_input")
                         )
                         OutlinedTextField(
                             value = customHours,
@@ -320,9 +490,7 @@ fun DurationPickerDialog(
                             label = { Text("Hours") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("custom_hours_input")
+                            modifier = Modifier.weight(1f).testTag("custom_hours_input")
                         )
                         OutlinedTextField(
                             value = customMinutes,
@@ -330,9 +498,7 @@ fun DurationPickerDialog(
                             label = { Text("Mins") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("custom_minutes_input")
+                            modifier = Modifier.weight(1f).testTag("custom_minutes_input")
                         )
                     }
                 }
@@ -343,14 +509,7 @@ fun DurationPickerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Strict Lock", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Cannot unlock or shorten until timer hits zero",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text("Strict Lock", style = MaterialTheme.typography.titleMedium)
                         Switch(
                             checked = strictLock,
                             onCheckedChange = { strictLock = it },
@@ -363,19 +522,27 @@ fun DurationPickerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Reinstall Persistence", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Stay locked even if uninstalled & reinstalled",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text("Reinstall Memory", style = MaterialTheme.typography.titleMedium)
                         Switch(
                             checked = persistReinstall,
                             onCheckedChange = { persistReinstall = it },
                             modifier = Modifier.testTag("dialog_reinstall_persist_switch")
                         )
+                    }
+
+                    Text("Unlock Cooldown (Optional)", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(0 to "Off", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "1h", 1440 to "24h").forEach { (mins, lbl) ->
+                            FilterChip(
+                                selected = unlockCooldownMinutes == mins,
+                                onClick = { unlockCooldownMinutes = mins },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("app_cooldown_$mins")
+                            )
+                        }
                     }
                 }
 
@@ -409,7 +576,7 @@ fun DurationPickerDialog(
             Button(
                 onClick = {
                     if (computedDurationMs > 0L) {
-                        onConfirm(computedDurationMs, strictLock, persistReinstall)
+                        onConfirm(computedDurationMs, strictLock, persistReinstall, unlockCooldownMinutes)
                     }
                 },
                 enabled = computedDurationMs > 0L,
@@ -439,4 +606,65 @@ private fun formatMillisReadable(ms: Long): String {
         if (hours > 0) append("${hours}h ")
         if (mins > 0 || (days == 0L && hours == 0L)) append("${mins}m")
     }.trim()
+}
+
+@Composable
+fun FrictionChallengeDialog(
+    actionLabel: String,
+    onDismiss: () -> Unit,
+    onVerified: () -> Unit
+) {
+    val challengeCode = remember { GuardDecisionEngine.generateChallengeCode(16) }
+    var typedCode by remember { mutableStateOf("") }
+    val normalizedMatch = typedCode.trim().equals(challengeCode, ignoreCase = true)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = "Verify to $actionLabel", style = MaterialTheme.typography.titleLarge)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = challengeCode,
+                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+                OutlinedTextField(
+                    value = typedCode,
+                    onValueChange = { typedCode = it.uppercase() },
+                    label = { Text("Type code") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("friction_challenge_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onVerified,
+                enabled = normalizedMatch,
+                modifier = Modifier.testTag("friction_challenge_confirm")
+            ) {
+                Text("Confirm")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("friction_challenge_cancel")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }

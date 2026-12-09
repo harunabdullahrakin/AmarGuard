@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.service.GuardPermissionHelper
 import com.example.ui.GuardViewModel
+import com.example.ui.components.FrictionChallengeDialog
 import com.example.ui.screens.AppLockerScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FiltersScreen
@@ -117,6 +119,15 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_DASHBOARD
+    val pendingChallenge = remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+
+    val runWithChallengeIfNeeded: (Boolean, String, () -> Unit) -> Unit = { requiresFriction, label, action ->
+        if (requiresFriction && uiState.settings.challengeLockEnabled) {
+            pendingChallenge.value = label to action
+        } else {
+            action()
+        }
+    }
 
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -313,11 +324,23 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                                 onEngageUrgeShield = { durationMs -> viewModel.engageUrgeShield(durationMs) },
                                 onInstantCooldown = { viewModel.triggerInstantCooldownLockdown() },
                                 onUpdateWarningThreshold = { limit ->
-                                    viewModel.updateSettings { it.copy(warningThreshold = limit) }
+                                    val weakened = limit > uiState.settings.warningThreshold
+                                    runWithChallengeIfNeeded(weakened, "raise warning limit") {
+                                        viewModel.updateSettings("warningThreshold:$limit", "Warning Limit -> $limit") {
+                                            it.copy(warningThreshold = limit)
+                                        }
+                                    }
                                 },
                                 onUpdateLockdownMinutes = { mins ->
-                                    viewModel.updateSettings { it.copy(lockdownDurationMinutes = mins) }
+                                    val weakened = mins < uiState.settings.lockdownDurationMinutes
+                                    runWithChallengeIfNeeded(weakened, "shorten phone lock") {
+                                        viewModel.updateSettings("lockdownDurationMinutes:$mins", "Lockdown -> ${mins}m") {
+                                            it.copy(lockdownDurationMinutes = mins)
+                                        }
+                                    }
                                 },
+                                onConfirmPendingChange = { item -> viewModel.confirmPendingChange(item) },
+                                onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) },
                                 onOpenAppLocker = { navigateToTab(ROUTE_APPS) }
                             )
                         }
@@ -325,36 +348,81 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                         composable(ROUTE_APPS) {
                             AppLockerScreen(
                                 uiState = uiState,
-                                onLockApp = { pkg, name, duration, strict, persist ->
-                                    viewModel.lockApp(pkg, name, duration, strict, persist)
+                                onLockApp = { pkg, name, duration, strict, persist, cooldownMins ->
+                                    viewModel.lockApp(pkg, name, duration, strict, persist, cooldownMins)
                                 },
                                 onUnlockApp = { pkg, name ->
-                                    viewModel.unlockApp(pkg, name)
-                                }
+                                    runWithChallengeIfNeeded(true, "unlock $name") {
+                                        viewModel.unlockApp(pkg)
+                                    }
+                                },
+                                onConfirmPendingChange = { item -> viewModel.confirmPendingChange(item) },
+                                onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) }
                             )
                         }
 
                         composable(ROUTE_FILTERS) {
                             FiltersScreen(
                                 uiState = uiState,
-                                onUpdateSettings = { transform -> viewModel.updateSettings(transform) },
-                                onToggleVpn = onToggleVpn,
+                                onUpdateSetting = { settingKey, label, transform ->
+                                    val before = uiState.settings
+                                    val after = transform(before)
+                                    val weakened = (!after.blockYoutubeShorts && before.blockYoutubeShorts) ||
+                                        (!after.blockFacebookReels && before.blockFacebookReels) ||
+                                        (!after.blockInstagramReels && before.blockInstagramReels) ||
+                                        (!after.blockTiktok && before.blockTiktok) ||
+                                        (!after.blockSnapchatSpotlight && before.blockSnapchatSpotlight)
+                                    runWithChallengeIfNeeded(weakened, label) {
+                                        viewModel.updateSettings(settingKey, label, transform)
+                                    }
+                                },
+                                onToggleVpn = { enable ->
+                                    runWithChallengeIfNeeded(!enable, "turn off DNS & IP Shield") {
+                                        onToggleVpn(enable)
+                                    }
+                                },
                                 onAddWebRule = { pattern, type -> viewModel.addWebRule(pattern, type) },
-                                onToggleWebRule = { rule -> viewModel.toggleWebRule(rule) },
-                                onDeleteWebRule = { rule -> viewModel.deleteWebRule(rule) }
+                                onToggleWebRule = { rule ->
+                                    runWithChallengeIfNeeded(rule.isEnabled, "disable ${rule.pattern}") {
+                                        viewModel.toggleWebRule(rule)
+                                    }
+                                },
+                                onDeleteWebRule = { rule ->
+                                    runWithChallengeIfNeeded(rule.isEnabled, "delete ${rule.pattern}") {
+                                        viewModel.deleteWebRule(rule)
+                                    }
+                                },
+                                onConfirmPendingChange = { item -> viewModel.confirmPendingChange(item) },
+                                onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) }
                             )
                         }
 
                         composable(ROUTE_HARDENING) {
                             HardeningScreen(
                                 uiState = uiState,
-                                onUpdateSettings = { transform -> viewModel.updateSettings(transform) },
+                                onUpdateSetting = { settingKey, label, transform ->
+                                    val before = uiState.settings
+                                    val after = transform(before)
+                                    val weakened = (!after.antiSettingsView && before.antiSettingsView) ||
+                                        (!after.antiPowerRestart && before.antiPowerRestart) ||
+                                        (!after.autoBlockNewApps && before.autoBlockNewApps) ||
+                                        (!after.reinstallMemoryLock && before.reinstallMemoryLock) ||
+                                        (!after.challengeLockEnabled && before.challengeLockEnabled) ||
+                                        (!after.scheduleEnabled && before.scheduleEnabled) ||
+                                        (!after.settingChangeCooldownEnabled && before.settingChangeCooldownEnabled) ||
+                                        (before.settingChangeCooldownEnabled && after.settingChangeCooldownMinutes < before.settingChangeCooldownMinutes)
+                                    runWithChallengeIfNeeded(weakened, label) {
+                                        viewModel.updateSettings(settingKey, label, transform)
+                                    }
+                                },
                                 onEngageMasterCommitment = { durationMs ->
                                     viewModel.engageMasterStrictCommitment(durationMs)
                                 },
                                 onRequestDeviceAdmin = {
                                     deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
                                 },
+                                onConfirmPendingChange = { item -> viewModel.confirmPendingChange(item) },
+                                onCancelPendingChange = { id -> viewModel.cancelPendingChange(id) },
                                 onClearLogs = { viewModel.clearLogs() }
                             )
                         }
@@ -362,5 +430,16 @@ private fun SelfGuardAppShell(viewModel: GuardViewModel) {
                 }
             }
         }
+    }
+
+    pendingChallenge.value?.let { (label, action) ->
+        FrictionChallengeDialog(
+            actionLabel = label,
+            onDismiss = { pendingChallenge.value = null },
+            onVerified = {
+                pendingChallenge.value = null
+                action()
+            }
+        )
     }
 }

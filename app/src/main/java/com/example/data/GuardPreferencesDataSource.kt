@@ -39,6 +39,12 @@ class GuardPreferencesDataSource(private val context: Context) {
         val TOTAL_BLOCKS = intPreferencesKey("total_blocks")
         val URGE_SHIELD_ACTIVE = booleanPreferencesKey("urge_shield_active")
         val DARK_MODE_PREFERRED = booleanPreferencesKey("dark_mode_preferred")
+        val SCHEDULE_ENABLED = booleanPreferencesKey("schedule_enabled")
+        val SCHEDULE_START_MINUTES = intPreferencesKey("schedule_start_minutes")
+        val SCHEDULE_END_MINUTES = intPreferencesKey("schedule_end_minutes")
+        val CHALLENGE_LOCK_ENABLED = booleanPreferencesKey("challenge_lock_enabled")
+        val SETTING_CHANGE_COOLDOWN_ENABLED = booleanPreferencesKey("setting_change_cooldown_enabled")
+        val SETTING_CHANGE_COOLDOWN_MINUTES = intPreferencesKey("setting_change_cooldown_minutes")
     }
 
     val settingsFlow: Flow<GuardSettingsState> = context.guardDataStore.data.map { prefs ->
@@ -63,7 +69,13 @@ class GuardPreferencesDataSource(private val context: Context) {
             totalLockdownsTriggered = prefs[Keys.TOTAL_LOCKDOWNS] ?: 0,
             totalBlocksCount = prefs[Keys.TOTAL_BLOCKS] ?: 0,
             urgeShieldActive = prefs[Keys.URGE_SHIELD_ACTIVE] ?: false,
-            darkModePreferred = prefs[Keys.DARK_MODE_PREFERRED] ?: true
+            darkModePreferred = prefs[Keys.DARK_MODE_PREFERRED] ?: true,
+            scheduleEnabled = prefs[Keys.SCHEDULE_ENABLED] ?: false,
+            scheduleStartMinutes = prefs[Keys.SCHEDULE_START_MINUTES] ?: (9 * 60),
+            scheduleEndMinutes = prefs[Keys.SCHEDULE_END_MINUTES] ?: (17 * 60),
+            challengeLockEnabled = prefs[Keys.CHALLENGE_LOCK_ENABLED] ?: true,
+            settingChangeCooldownEnabled = prefs[Keys.SETTING_CHANGE_COOLDOWN_ENABLED] ?: false,
+            settingChangeCooldownMinutes = prefs[Keys.SETTING_CHANGE_COOLDOWN_MINUTES] ?: 15
         )
     }
 
@@ -90,7 +102,13 @@ class GuardPreferencesDataSource(private val context: Context) {
                 totalLockdownsTriggered = prefs[Keys.TOTAL_LOCKDOWNS] ?: 0,
                 totalBlocksCount = prefs[Keys.TOTAL_BLOCKS] ?: 0,
                 urgeShieldActive = prefs[Keys.URGE_SHIELD_ACTIVE] ?: false,
-                darkModePreferred = prefs[Keys.DARK_MODE_PREFERRED] ?: true
+                darkModePreferred = prefs[Keys.DARK_MODE_PREFERRED] ?: true,
+                scheduleEnabled = prefs[Keys.SCHEDULE_ENABLED] ?: false,
+                scheduleStartMinutes = prefs[Keys.SCHEDULE_START_MINUTES] ?: (9 * 60),
+                scheduleEndMinutes = prefs[Keys.SCHEDULE_END_MINUTES] ?: (17 * 60),
+                challengeLockEnabled = prefs[Keys.CHALLENGE_LOCK_ENABLED] ?: true,
+                settingChangeCooldownEnabled = prefs[Keys.SETTING_CHANGE_COOLDOWN_ENABLED] ?: false,
+                settingChangeCooldownMinutes = prefs[Keys.SETTING_CHANGE_COOLDOWN_MINUTES] ?: 15
             )
             val updated = transform(current)
             prefs[Keys.BLOCK_YOUTUBE_SHORTS] = updated.blockYoutubeShorts
@@ -114,6 +132,12 @@ class GuardPreferencesDataSource(private val context: Context) {
             prefs[Keys.TOTAL_BLOCKS] = updated.totalBlocksCount
             prefs[Keys.URGE_SHIELD_ACTIVE] = updated.urgeShieldActive
             prefs[Keys.DARK_MODE_PREFERRED] = updated.darkModePreferred
+            prefs[Keys.SCHEDULE_ENABLED] = updated.scheduleEnabled
+            prefs[Keys.SCHEDULE_START_MINUTES] = updated.scheduleStartMinutes
+            prefs[Keys.SCHEDULE_END_MINUTES] = updated.scheduleEndMinutes
+            prefs[Keys.CHALLENGE_LOCK_ENABLED] = updated.challengeLockEnabled
+            prefs[Keys.SETTING_CHANGE_COOLDOWN_ENABLED] = updated.settingChangeCooldownEnabled
+            prefs[Keys.SETTING_CHANGE_COOLDOWN_MINUTES] = updated.settingChangeCooldownMinutes
         }
     }
 }

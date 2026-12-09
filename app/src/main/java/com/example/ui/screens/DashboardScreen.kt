@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -59,8 +60,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GuardDecisionEngine
+import com.example.data.PendingChangeEntity
 import com.example.ui.GuardUiState
 import com.example.ui.components.DurationPickerDialog
+import com.example.ui.components.PendingChangesCard
 import com.example.ui.components.PermissionRowItem
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -78,6 +81,8 @@ fun DashboardScreen(
     onInstantCooldown: () -> Unit,
     onUpdateWarningThreshold: (Int) -> Unit,
     onUpdateLockdownMinutes: (Int) -> Unit,
+    onConfirmPendingChange: (PendingChangeEntity) -> Unit,
+    onCancelPendingChange: (String) -> Unit,
     onOpenAppLocker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -86,9 +91,8 @@ fun DashboardScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Hero Fortress Banner
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -101,13 +105,13 @@ fun DashboardScreen(
                         contentDescription = "SelfGuard digital fortress banner",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp),
+                            .height(196.dp),
                         contentScale = ContentScale.Crop
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
+                            .height(196.dp)
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
@@ -120,7 +124,7 @@ fun DashboardScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp),
+                            .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
@@ -141,11 +145,7 @@ fun DashboardScreen(
                         }
 
                         Text(
-                            text = if (uiState.isMasterLocked) {
-                                "Strict Commitment Active"
-                            } else {
-                                "SelfGuard Fortress"
-                            },
+                            text = if (uiState.isMasterLocked) "Strict Mode Active" else "SelfGuard",
                             style = MaterialTheme.typography.headlineSmall,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -153,17 +153,15 @@ fun DashboardScreen(
 
                         Text(
                             text = if (uiState.isMasterLocked) {
-                                "Remaining: ${GuardDecisionEngine.formatRemainingTime(uiState.settings.masterLockUntilMs, uiState.nowMs)}"
+                                GuardDecisionEngine.formatRemainingTime(uiState.settings.masterLockUntilMs, uiState.nowMs)
                             } else {
-                                "${uiState.activeLockedAppCount} locked apps • ${uiState.settings.totalBlocksCount} blocks enforced"
+                                "${uiState.activeLockedAppCount} locked • ${uiState.settings.totalBlocksCount} blocks"
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = if (uiState.isMasterLocked) JetBrainsMonoFamily else MaterialTheme.typography.bodyMedium.fontFamily
                             ),
                             color = Color(0xFF8EF8CE)
                         )
-
-                        Spacer(modifier = Modifier.height(4.dp))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -210,7 +208,17 @@ fun DashboardScreen(
             }
         }
 
-        // 2. Warning Meter & Auto Phone Lockdown Card
+        if (uiState.pendingChanges.isNotEmpty()) {
+            item {
+                PendingChangesCard(
+                    pendingChanges = uiState.pendingChanges,
+                    nowMs = uiState.nowMs,
+                    onConfirmReady = onConfirmPendingChange,
+                    onCancel = onCancelPendingChange
+                )
+            }
+        }
+
         item {
             val warningProgress = (uiState.settings.warningCount.toFloat() /
                 uiState.settings.warningThreshold.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
@@ -221,8 +229,8 @@ fun DashboardScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -237,7 +245,7 @@ fun DashboardScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Warning & Auto-Lockdown",
+                                text = "Warning Auto-Lock",
                                 style = MaterialTheme.typography.titleLarge
                             )
                         }
@@ -262,16 +270,7 @@ fun DashboardScreen(
                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                     )
 
-                    Text(
-                        text = "Exceeding ${uiState.settings.warningThreshold} warnings automatically locks your phone for ${uiState.settings.lockdownDurationMinutes} minutes using Device Admin + Overlay 1.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Text(
-                        text = "Warning Limit",
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Text(text = "Warning Limit", style = MaterialTheme.typography.labelLarge)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -280,16 +279,13 @@ fun DashboardScreen(
                             FilterChip(
                                 selected = uiState.settings.warningThreshold == limit,
                                 onClick = { onUpdateWarningThreshold(limit) },
-                                label = { Text("$limit warns") },
+                                label = { Text("$limit") },
                                 modifier = Modifier.testTag("warn_limit_$limit")
                             )
                         }
                     }
 
-                    Text(
-                        text = "Penalty Phone Lock Duration",
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Text(text = "Lockdown Duration", style = MaterialTheme.typography.labelLarge)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -298,7 +294,7 @@ fun DashboardScreen(
                             FilterChip(
                                 selected = uiState.settings.lockdownDurationMinutes == mins,
                                 onClick = { onUpdateLockdownMinutes(mins) },
-                                label = { Text("${mins}m lock") },
+                                label = { Text("${mins}m") },
                                 modifier = Modifier.testTag("lockdown_mins_$mins")
                             )
                         }
@@ -314,17 +310,16 @@ fun DashboardScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Timer,
-                            contentDescription = "Instant cooldown lock",
+                            contentDescription = "Instant phone lock",
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Lock Phone Now (${uiState.settings.lockdownDurationMinutes}m Cool-Down)")
+                        Text("Lock Phone (${uiState.settings.lockdownDurationMinutes}m)")
                     }
                 }
             }
         }
 
-        // 3. Core System Permissions Matrix
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -332,7 +327,7 @@ fun DashboardScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -342,21 +337,11 @@ fun DashboardScreen(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Guard Permissions",
-                            style = MaterialTheme.typography.titleLarge
-                        )
+                        Text(text = "Permissions", style = MaterialTheme.typography.titleLarge)
                     }
-
-                    Text(
-                        text = "Grant these Android system protections so SelfGuard auto-starts after reboot, blocks apps with top-priority overlay, and prevents uninstalling.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
 
                     PermissionRowItem(
                         title = "Accessibility Shield",
-                        subtitle = "Detects locked apps, Shorts/Reels, browser URLs & Settings tamper",
                         icon = Icons.Outlined.AccessibilityNew,
                         granted = uiState.permissions.accessibilityEnabled,
                         tag = "perm_accessibility_row",
@@ -365,7 +350,6 @@ fun DashboardScreen(
 
                     PermissionRowItem(
                         title = "App Overlay Priority 1",
-                        subtitle = "Draws full-screen block above all apps & floating windows",
                         icon = Icons.Filled.Layers,
                         granted = uiState.permissions.overlayEnabled,
                         tag = "perm_overlay_row",
@@ -373,8 +357,7 @@ fun DashboardScreen(
                     )
 
                     PermissionRowItem(
-                        title = "Device Admin Protection",
-                        subtitle = "Prevents easy uninstall, auto-starts on boot & enforces 5m phone lock",
+                        title = "Device Admin",
                         icon = Icons.Filled.AdminPanelSettings,
                         granted = uiState.permissions.deviceAdminEnabled,
                         tag = "perm_admin_row",
@@ -382,8 +365,7 @@ fun DashboardScreen(
                     )
 
                     PermissionRowItem(
-                        title = "Local DNS & IP VPN Shield",
-                        subtitle = "Filters blocked websites & IP addresses system-wide on device",
+                        title = "DNS & IP VPN Shield",
                         icon = Icons.Filled.VpnLock,
                         granted = uiState.settings.vpnFilterEnabled && uiState.permissions.vpnPrepared,
                         tag = "perm_vpn_row",
@@ -392,7 +374,6 @@ fun DashboardScreen(
 
                     PermissionRowItem(
                         title = "Guard Notifications",
-                        subtitle = "Persistent lock timer & warning threshold alerts",
                         icon = Icons.Filled.NotificationsActive,
                         granted = uiState.permissions.notificationsGranted,
                         tag = "perm_notifications_row",
@@ -402,7 +383,6 @@ fun DashboardScreen(
             }
         }
 
-        // 4. Quick Stats Footer
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -427,11 +407,10 @@ fun DashboardScreen(
     if (showUrgeDialog) {
         DurationPickerDialog(
             title = "Engage Urge Shield",
-            subtitle = "Immediately locks TikTok, Instagram, Facebook, YouTube, X, Reddit, Snapchat, Shorts/Reels, and Settings anti-tamper for your chosen commitment.",
             showStrictOptions = false,
-            confirmLabel = "Engage Lock Now",
+            confirmLabel = "Engage Lock",
             onDismiss = { showUrgeDialog = false },
-            onConfirm = { durationMs, _, _ ->
+            onConfirm = { durationMs, _, _, _ ->
                 showUrgeDialog = false
                 onEngageUrgeShield(durationMs)
             }
@@ -443,7 +422,7 @@ fun DashboardScreen(
 private fun MetricTile(
     label: String,
     value: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -456,11 +435,7 @@ private fun MetricTile(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = MaterialTheme.colorScheme.primary
-            )
+            Icon(imageVector = icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary)
             Column {
                 Text(
                     text = value,

@@ -36,7 +36,7 @@ class GuardAccessibilityService : AccessibilityService() {
             app.overlayManager.forceClearAll()
         }
 
-        val (texts, viewIds) = collectNodeSignals(rootInActiveWindow)
+        val (texts, viewIds) = collectNodeSignals(rootInActiveWindow, evt)
         val decision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = pkg,
             selfPackageName = packageName,
@@ -177,10 +177,21 @@ class GuardAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectNodeSignals(root: AccessibilityNodeInfo?): Pair<List<String>, List<String>> {
-        if (root == null) return emptyList<String>() to emptyList()
-        val texts = ArrayList<String>(24)
+    private fun collectNodeSignals(
+        root: AccessibilityNodeInfo?,
+        event: AccessibilityEvent
+    ): Pair<List<String>, List<String>> {
+        val texts = ArrayList<String>(28)
         val viewIds = ArrayList<String>(24)
+
+        event.text.forEach { cs ->
+            cs?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
+        }
+        event.contentDescription?.toString()?.takeIf { it.isNotBlank() && it.length <= 160 }?.let { texts.add(it) }
+        event.className?.toString()?.takeIf { it.isNotBlank() }?.let { viewIds.add(it) }
+
+        if (root == null) return texts to viewIds
+
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0

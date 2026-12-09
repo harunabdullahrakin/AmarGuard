@@ -5,12 +5,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.SelfGuardApplication
 import com.example.data.BlockedWebRuleEntity
+import com.example.data.CooldownActionResult
 import com.example.data.GuardDecisionEngine
 import com.example.data.GuardEventEntity
 import com.example.data.GuardEventType
 import com.example.data.GuardSettingsState
 import com.example.data.InstalledAppInfo
 import com.example.data.LockedAppEntity
+import com.example.data.PendingActionType
+import com.example.data.PendingChangeEntity
 import com.example.data.WebRuleType
 import com.example.service.GuardForegroundService
 import com.example.service.GuardPermissionHelper
@@ -22,7 +25,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -33,6 +35,7 @@ data class GuardUiState(
     val lockedApps: List<LockedAppEntity> = emptyList(),
     val installedApps: List<InstalledAppInfo> = emptyList(),
     val webRules: List<BlockedWebRuleEntity> = emptyList(),
+    val pendingChanges: List<PendingChangeEntity> = emptyList(),
     val events: List<GuardEventEntity> = emptyList(),
     val permissions: GuardPermissionStatus = GuardPermissionStatus(),
     val nowMs: Long = System.currentTimeMillis(),
@@ -68,6 +71,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         repository.settingsFlow,
         repository.lockedAppsFlow,
         repository.webRulesFlow,
+        repository.pendingChangesFlow,
         repository.eventsFlow,
         _installedApps,
         _permissions,
@@ -79,11 +83,12 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
             settings = values[0] as GuardSettingsState,
             lockedApps = values[1] as List<LockedAppEntity>,
             webRules = values[2] as List<BlockedWebRuleEntity>,
-            events = values[3] as List<GuardEventEntity>,
-            installedApps = values[4] as List<InstalledAppInfo>,
-            permissions = values[5] as GuardPermissionStatus,
-            nowMs = values[6] as Long,
-            isLoadingApps = values[7] as Boolean
+            pendingChanges = values[3] as List<PendingChangeEntity>,
+            events = values[4] as List<GuardEventEntity>,
+            installedApps = values[5] as List<InstalledAppInfo>,
+            permissions = values[6] as GuardPermissionStatus,
+            nowMs = values[7] as Long,
+            isLoadingApps = values[8] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -120,7 +125,8 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         appName: String,
         durationMs: Long,
         strict: Boolean,
-        persistOnReinstall: Boolean
+        persistOnReinstall: Boolean,
+        unlockCooldownMinutes: Int = 0
     ) {
         viewModelScope.launch {
             val result = repository.lockApp(
@@ -128,7 +134,8 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
                 appName = appName,
                 durationMs = durationMs,
                 isStrictLocked = strict,
-                blockInstalledReinstall = persistOnReinstall
+                blockInstalledReinstall = persistOnReinstall,
+                unlockCooldownMinutes = unlockCooldownMinutes
             )
             result.onSuccess {
                 _messages.tryEmit("$appName locked.")
@@ -138,21 +145,16 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun unlockApp(packageName: String, appName: String) {
+    fun unlockApp(packageName: String) {
         viewModelScope.launch {
-            val result = repository.unlockApp(packageName)
-            result.onSuccess {
-                _messages.tryEmit("$appName unlocked.")
-            }.onFailure { err ->
-                _messages.tryEmit(err.message ?: "Strict lock active.")
-            }
+            emitCooldownResult(repository.requestOrUnlockApp(packageName))
         }
     }
 
     fun engageUrgeShield(durationMs: Long) {
         viewModelScope.launch {
             repository.activateUrgeShield(durationMs)
-            _messages.tryEmit("Urge Shield engaged! Distractions locked.")
+            _messages.tryEmit("Urge Shield engaged.")
         }
     }
 
@@ -169,7 +171,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
             repository.recordInfractionAndCheckLockdown(
                 eventType = GuardEventType.DEVICE_LOCKDOWN_TRIGGERED,
                 title = "Instant Cooldown Activated",
-                detail = "Manual ${mins}-minute phone cooldown started.",
+                detail = "${mins}m phone lock started.",
                 countsAsWarning = false
             )
             GuardPermissionHelper.lockDeviceNow(app)
@@ -177,12 +179,14 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateSettings(transform: (GuardSettingsState) -> GuardSettingsState) {
+    fun updateSettings(
+        settingKey: String,
+        label: String,
+        transform: (GuardSettingsState) -> GuardSettingsState
+    ) {
         viewModelScope.launch {
-            val result = repository.updateShieldSettings(transform)
-            result.onFailure { err ->
-                _messages.tryEmit(err.message ?: "Action blocked by active Strict Guard.")
-            }
+            val result = repository.requestOrUpdateSetting(settingKey, label, transform)
+            emitCooldownResult(result)
         }
     }
 
@@ -196,9 +200,9 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
                     masterLockUntilMs = maxOf(current.masterLockUntilMs, targetUntil)
                 )
             }.onSuccess {
-                _messages.tryEmit("Strict commitment extended.")
+                _messages.tryEmit("Strict commitment active.")
             }.onFailure { err ->
-                _messages.tryEmit(err.message ?: "Failed to update strict commitment.")
+                _messages.tryEmit(err.message ?: "Unable to update strict commitment.")
             }
         }
     }
@@ -206,7 +210,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     fun addWebRule(pattern: String, ruleType: WebRuleType) {
         viewModelScope.launch {
             repository.addWebRule(pattern, ruleType).onSuccess {
-                _messages.tryEmit("Added block rule: $pattern")
+                _messages.tryEmit("Blocked: $pattern")
                 if (uiState.value.settings.vpnFilterEnabled && GuardPermissionHelper.getStatus(app).vpnPrepared) {
                     GuardVpnService.stop(app)
                     GuardVpnService.start(app)
@@ -219,17 +223,13 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleWebRule(rule: BlockedWebRuleEntity) {
         viewModelScope.launch {
-            repository.toggleWebRule(rule).onFailure { err ->
-                _messages.tryEmit(err.message ?: "Cannot modify rule during strict lock.")
-            }
+            emitCooldownResult(repository.requestOrToggleWebRule(rule))
         }
     }
 
     fun deleteWebRule(rule: BlockedWebRuleEntity) {
         viewModelScope.launch {
-            repository.deleteWebRule(rule).onFailure { err ->
-                _messages.tryEmit(err.message ?: "Cannot delete rule during strict lock.")
-            }
+            emitCooldownResult(repository.requestOrDeleteWebRule(rule))
         }
     }
 
@@ -238,17 +238,36 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 GuardVpnService.start(app)
                 repository.setVpnFilterEnabled(true)
-                _messages.tryEmit("Local DNS & IP Shield started.")
+                _messages.tryEmit("DNS & IP Shield started.")
             } else {
-                val now = System.currentTimeMillis()
-                if (!GuardDecisionEngine.canDisableShield(uiState.value.settings, now)) {
-                    _messages.tryEmit("Cannot disable VPN shield while Strict Lock is active.")
-                    return@launch
+                val res = repository.requestOrUpdateSetting("vpnFilterEnabled", "Turn off DNS & IP Shield") {
+                    it.copy(vpnFilterEnabled = false)
                 }
-                GuardVpnService.stop(app)
-                repository.setVpnFilterEnabled(false)
-                _messages.tryEmit("Local DNS & IP Shield stopped.")
+                if (res is CooldownActionResult.Completed) {
+                    GuardVpnService.stop(app)
+                }
+                emitCooldownResult(res)
             }
+        }
+    }
+
+    fun confirmPendingChange(item: PendingChangeEntity) {
+        viewModelScope.launch {
+            val res = repository.confirmReadyPendingChange(item)
+            if (res is CooldownActionResult.Completed &&
+                item.actionType == PendingActionType.DISABLE_SETTING &&
+                item.targetKey.startsWith("vpnFilterEnabled")
+            ) {
+                GuardVpnService.stop(app)
+            }
+            emitCooldownResult(res)
+        }
+    }
+
+    fun cancelPendingChange(id: String) {
+        viewModelScope.launch {
+            repository.cancelPendingChange(id)
+            _messages.tryEmit("Cooldown cancelled.")
         }
     }
 
@@ -261,7 +280,26 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLogs() {
         viewModelScope.launch {
             repository.clearLogs()
-            _messages.tryEmit("Activity logs cleared.")
+            _messages.tryEmit("Logs cleared.")
+        }
+    }
+
+    private fun emitCooldownResult(result: CooldownActionResult) {
+        when (result) {
+            is CooldownActionResult.Completed -> {
+                if (result.message.isNotBlank()) _messages.tryEmit(result.message)
+            }
+            is CooldownActionResult.Queued -> {
+                val waitText = GuardDecisionEngine.formatRemainingTime(result.readyAtMs)
+                _messages.tryEmit("Cooldown started ($waitText): ${result.label}")
+            }
+            is CooldownActionResult.Waiting -> {
+                val waitText = GuardDecisionEngine.formatRemainingTime(result.readyAtMs)
+                _messages.tryEmit("Cooldown: $waitText remaining")
+            }
+            is CooldownActionResult.Blocked -> {
+                _messages.tryEmit(result.reason)
+            }
         }
     }
 }

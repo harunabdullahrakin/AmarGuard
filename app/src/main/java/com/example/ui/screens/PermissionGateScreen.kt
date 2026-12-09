@@ -63,11 +63,11 @@ fun PermissionGateScreen(
     val progress = (granted.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
 
     val nextAction: Pair<String, () -> Unit> = when {
-        !permissions.deviceAdminEnabled -> "Step 1: Grant Device Admin" to onRequestDeviceAdmin
-        !permissions.overlayEnabled -> "Step 2: Grant Overlay Priority 1" to onRequestOverlay
-        !permissions.accessibilityEnabled -> "Step 3: Enable Accessibility Shield" to onRequestAccessibility
-        !permissions.vpnPrepared -> "Step 4: Allow DNS & IP VPN Shield" to onRequestVpn
-        else -> "Step 5: Allow Guard Notifications" to onRequestNotifications
+        !permissions.deviceAdminEnabled -> "1. Grant Device Admin" to onRequestDeviceAdmin
+        !permissions.overlayEnabled -> "2. Grant App Overlay" to onRequestOverlay
+        !permissions.accessibilityEnabled -> "3. Enable Accessibility" to onRequestAccessibility
+        !permissions.vpnPrepared -> "4. Allow DNS & IP VPN" to onRequestVpn
+        else -> "5. Allow Notifications" to onRequestNotifications
     }
 
     Scaffold(
@@ -85,7 +85,7 @@ fun PermissionGateScreen(
                     .fillMaxSize()
                     .widthIn(max = 720.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
                     Card(
@@ -96,7 +96,7 @@ fun PermissionGateScreen(
                         )
                     ) {
                         Column(
-                            modifier = Modifier.padding(20.dp),
+                            modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(
@@ -109,20 +109,20 @@ fun PermissionGateScreen(
                                         painter = painterResource(id = R.drawable.img_lockdown_crest_1796761351780),
                                         contentDescription = "SelfGuard shield setup",
                                         modifier = Modifier
-                                            .size(48.dp)
+                                            .size(46.dp)
                                             .clip(RoundedCornerShape(14.dp)),
                                         contentScale = ContentScale.Crop
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column {
                                         Text(
-                                            text = "Required Shield Setup",
+                                            text = "SelfGuard Setup",
                                             style = MaterialTheme.typography.titleLarge,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "All permissions are required before use",
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            text = "Required Permissions",
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -144,12 +144,6 @@ fun PermissionGateScreen(
                                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                             )
 
-                            Text(
-                                text = "SelfGuard enforces strict app locking, uninstall prevention, Settings tamper protection, reboot auto-start, and web/IP blocking. Grant every permission below to unlock the control panel.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
                             Button(
                                 onClick = nextAction.second,
                                 modifier = Modifier
@@ -164,10 +158,7 @@ fun PermissionGateScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = nextAction.first,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
+                                Text(text = nextAction.first, style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -175,7 +166,7 @@ fun PermissionGateScreen(
 
                 item {
                     Text(
-                        text = "MANDATORY SYSTEM PERMISSIONS",
+                        text = "PERMISSIONS",
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
@@ -184,8 +175,7 @@ fun PermissionGateScreen(
 
                 item {
                     PermissionRowItem(
-                        title = "1. Device Admin App",
-                        subtitle = "Blocks uninstalling SelfGuard, enables auto-start on restart, and powers the 5m penalty lock",
+                        title = "1. Device Admin",
                         icon = Icons.Filled.AdminPanelSettings,
                         granted = permissions.deviceAdminEnabled,
                         tag = "gate_perm_admin",
@@ -196,7 +186,6 @@ fun PermissionGateScreen(
                 item {
                     PermissionRowItem(
                         title = "2. App Overlay Priority 1",
-                        subtitle = "Draws full-screen lock overlays above all other apps and floating windows",
                         icon = Icons.Filled.Layers,
                         granted = permissions.overlayEnabled,
                         tag = "gate_perm_overlay",
@@ -206,8 +195,7 @@ fun PermissionGateScreen(
 
                 item {
                     PermissionRowItem(
-                        title = "3. Accessibility Shield Service",
-                        subtitle = "Blocks locked apps, Shorts/Reels, browser URLs, Settings viewing & Power menu",
+                        title = "3. Accessibility Service",
                         icon = Icons.Outlined.AccessibilityNew,
                         granted = permissions.accessibilityEnabled,
                         tag = "gate_perm_accessibility",
@@ -217,8 +205,7 @@ fun PermissionGateScreen(
 
                 item {
                     PermissionRowItem(
-                        title = "4. Local DNS & IP VPN Shield",
-                        subtitle = "Filters blocked websites and IP addresses on-device",
+                        title = "4. DNS & IP VPN Shield",
                         icon = Icons.Filled.VpnLock,
                         granted = permissions.vpnPrepared,
                         tag = "gate_perm_vpn",
@@ -228,8 +215,7 @@ fun PermissionGateScreen(
 
                 item {
                     PermissionRowItem(
-                        title = "5. Guard Notifications",
-                        subtitle = "Shows persistent protection status and warning lockdown alerts",
+                        title = "5. Notifications",
                         icon = Icons.Filled.NotificationsActive,
                         granted = permissions.notificationsGranted,
                         tag = "gate_perm_notifications",

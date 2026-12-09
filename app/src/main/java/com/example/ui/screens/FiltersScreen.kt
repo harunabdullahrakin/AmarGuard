@@ -46,8 +46,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BlockedWebRuleEntity
 import com.example.data.GuardSettingsState
+import com.example.data.PendingChangeEntity
 import com.example.data.WebRuleType
 import com.example.ui.GuardUiState
+import com.example.ui.components.PendingChangesCard
 import com.example.ui.components.ShieldToggleCard
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -56,11 +58,13 @@ import com.example.ui.theme.JetBrainsMonoFamily
 @Composable
 fun FiltersScreen(
     uiState: GuardUiState,
-    onUpdateSettings: ((GuardSettingsState) -> GuardSettingsState) -> Unit,
+    onUpdateSetting: (settingKey: String, label: String, transform: (GuardSettingsState) -> GuardSettingsState) -> Unit,
     onToggleVpn: (Boolean) -> Unit,
     onAddWebRule: (String, WebRuleType) -> Unit,
     onToggleWebRule: (BlockedWebRuleEntity) -> Unit,
     onDeleteWebRule: (BlockedWebRuleEntity) -> Unit,
+    onConfirmPendingChange: (PendingChangeEntity) -> Unit,
+    onCancelPendingChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var ruleInput by remember { mutableStateOf("") }
@@ -69,99 +73,114 @@ fun FiltersScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (uiState.pendingChanges.isNotEmpty()) {
+            item {
+                PendingChangesCard(
+                    pendingChanges = uiState.pendingChanges,
+                    nowMs = uiState.nowMs,
+                    onConfirmReady = onConfirmPendingChange,
+                    onCancel = onCancelPendingChange
+                )
+            }
+        }
+
         item {
             Text(
-                text = "Short-Form Video Blockers",
+                text = "Short-Form Blockers",
                 style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(vertical = 4.dp)
+                modifier = Modifier.padding(vertical = 2.dp)
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Block YouTube Shorts",
-                description = "Auto-closes Shorts player inside YouTube while keeping regular videos usable",
+                title = "YouTube Shorts",
                 icon = Icons.Filled.PlayCircle,
                 checked = uiState.settings.blockYoutubeShorts,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_youtube_shorts",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(blockYoutubeShorts = enabled) }
+                    onUpdateSetting("blockYoutubeShorts", "Disable YouTube Shorts Blocker") {
+                        it.copy(blockYoutubeShorts = enabled)
+                    }
                 }
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Block Facebook Reels",
-                description = "Detects and exits Facebook Reels feed automatically",
+                title = "Facebook Reels",
                 icon = Icons.Filled.VideoLibrary,
                 checked = uiState.settings.blockFacebookReels,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_facebook_reels",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(blockFacebookReels = enabled) }
+                    onUpdateSetting("blockFacebookReels", "Disable Facebook Reels Blocker") {
+                        it.copy(blockFacebookReels = enabled)
+                    }
                 }
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Block Instagram Reels",
-                description = "Auto-exits Reels viewer inside Instagram",
+                title = "Instagram Reels",
                 icon = Icons.Filled.VideoLibrary,
                 checked = uiState.settings.blockInstagramReels,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_instagram_reels",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(blockInstagramReels = enabled) }
+                    onUpdateSetting("blockInstagramReels", "Disable Instagram Reels Blocker") {
+                        it.copy(blockInstagramReels = enabled)
+                    }
                 }
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Block TikTok",
-                description = "Instant full app & web block for TikTok packages",
+                title = "TikTok",
                 icon = Icons.Filled.PublicOff,
                 checked = uiState.settings.blockTiktok,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_tiktok",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(blockTiktok = enabled) }
+                    onUpdateSetting("blockTiktok", "Disable TikTok Blocker") {
+                        it.copy(blockTiktok = enabled)
+                    }
                 }
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Block Snapchat Spotlight",
-                description = "Auto-closes Spotlight short-form video feed",
+                title = "Snapchat Spotlight",
                 icon = Icons.Filled.PlayCircle,
                 checked = uiState.settings.blockSnapchatSpotlight,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_snapchat_spotlight",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(blockSnapchatSpotlight = enabled) }
+                    onUpdateSetting("blockSnapchatSpotlight", "Disable Snapchat Spotlight Blocker") {
+                        it.copy(blockSnapchatSpotlight = enabled)
+                    }
                 }
             )
         }
 
         item {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Website & IP Address Shield",
+                text = "Website & IP Shield",
                 style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(vertical = 4.dp)
+                modifier = Modifier.padding(vertical = 2.dp)
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Local DNS & IP VPN Blocker",
-                description = "On-device VPN tunnel drops blocked domains & IPv4 routes with zero external servers",
+                title = "DNS & IP VPN Blocker",
                 icon = Icons.Filled.VpnLock,
                 checked = uiState.settings.vpnFilterEnabled,
                 lockedByStrictMode = uiState.isMasterLocked,
@@ -173,18 +192,13 @@ fun FiltersScreen(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Add Website, IP, or URL Keyword",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = selectedType == WebRuleType.DOMAIN,
@@ -195,13 +209,13 @@ fun FiltersScreen(
                         FilterChip(
                             selected = selectedType == WebRuleType.IP_ADDRESS,
                             onClick = { selectedType = WebRuleType.IP_ADDRESS },
-                            label = { Text("IPv4 Address") },
+                            label = { Text("IPv4") },
                             modifier = Modifier.testTag("web_type_ip")
                         )
                         FilterChip(
                             selected = selectedType == WebRuleType.KEYWORD,
                             onClick = { selectedType = WebRuleType.KEYWORD },
-                            label = { Text("URL Keyword") },
+                            label = { Text("Keyword") },
                             modifier = Modifier.testTag("web_type_keyword")
                         )
                     }
@@ -217,9 +231,9 @@ fun FiltersScreen(
                             placeholder = {
                                 Text(
                                     when (selectedType) {
-                                        WebRuleType.DOMAIN -> "e.g. reddit.com"
-                                        WebRuleType.IP_ADDRESS -> "e.g. 198.51.100.4"
-                                        WebRuleType.KEYWORD -> "e.g. youtube.com/shorts"
+                                        WebRuleType.DOMAIN -> "reddit.com"
+                                        WebRuleType.IP_ADDRESS -> "198.51.100.4"
+                                        WebRuleType.KEYWORD -> "youtube.com/shorts"
                                     }
                                 )
                             },
@@ -240,10 +254,7 @@ fun FiltersScreen(
                                 .testTag("add_web_rule_button"),
                             shape = RoundedCornerShape(14.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = "Add block rule"
-                            )
+                            Icon(imageVector = Icons.Filled.Add, contentDescription = "Add block rule")
                         }
                     }
                 }

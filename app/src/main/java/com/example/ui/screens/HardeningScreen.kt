@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,21 +16,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AppBlocking
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SettingsApplications
 import androidx.compose.material.icons.filled.SyncLock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,12 +50,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.GuardDecisionEngine
 import com.example.data.GuardEventEntity
 import com.example.data.GuardSettingsState
+import com.example.data.PendingChangeEntity
 import com.example.ui.GuardUiState
 import com.example.ui.components.DurationPickerDialog
+import com.example.ui.components.PendingChangesCard
 import com.example.ui.components.ShieldToggleCard
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -53,23 +66,37 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HardeningScreen(
     uiState: GuardUiState,
-    onUpdateSettings: ((GuardSettingsState) -> GuardSettingsState) -> Unit,
+    onUpdateSetting: (settingKey: String, label: String, transform: (GuardSettingsState) -> GuardSettingsState) -> Unit,
     onEngageMasterCommitment: (Long) -> Unit,
     onRequestDeviceAdmin: () -> Unit,
+    onConfirmPendingChange: (PendingChangeEntity) -> Unit,
+    onCancelPendingChange: (String) -> Unit,
     onClearLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showCommitmentDialog by remember { mutableStateOf(false) }
+    var showCustomCooldownDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Master Commitment Lock Card
+        if (uiState.pendingChanges.isNotEmpty()) {
+            item {
+                PendingChangesCard(
+                    pendingChanges = uiState.pendingChanges,
+                    nowMs = uiState.nowMs,
+                    onConfirmReady = onConfirmPendingChange,
+                    onCancel = onCancelPendingChange
+                )
+            }
+        }
+
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -83,7 +110,7 @@ fun HardeningScreen(
                 )
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
@@ -98,26 +125,17 @@ fun HardeningScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Strict Commitment Mode",
-                                style = MaterialTheme.typography.titleLarge
-                            )
+                            Text(text = "Strict Commitment", style = MaterialTheme.typography.titleLarge)
                         }
                         StatusPill(
-                            label = if (uiState.isMasterLocked) "LOCKED" else "FLEXIBLE",
+                            label = if (uiState.isMasterLocked) {
+                                GuardDecisionEngine.formatRemainingTime(uiState.settings.masterLockUntilMs, uiState.nowMs)
+                            } else {
+                                "OFF"
+                            },
                             active = uiState.isMasterLocked
                         )
                     }
-
-                    Text(
-                        text = if (uiState.isMasterLocked) {
-                            "Anti-tamper shields, Shorts blockers, and active locks cannot be disabled for ${GuardDecisionEngine.formatRemainingTime(uiState.settings.masterLockUntilMs, uiState.nowMs)}."
-                        } else {
-                            "Lock your SelfGuard configuration for 1, 2, 7, 8, 30 days or custom time so you cannot turn off protection during a moment of weakness."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
 
                     Button(
                         onClick = { showCommitmentDialog = true },
@@ -127,16 +145,110 @@ fun HardeningScreen(
                             .testTag("set_master_commitment_button"),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text(if (uiState.isMasterLocked) "Extend Commitment Timer" else "Lock All Shields Now")
+                        Text(if (uiState.isMasterLocked) "Extend Commitment" else "Lock All Shields")
                     }
                 }
             }
         }
 
-        // 2. Anti-Tamper & Device Hardening Toggles
+        // Setting-Change Cooldown Card (Optional & Non-Bypassable)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.HourglassBottom,
+                                contentDescription = "Setting change cooldown",
+                                tint = if (uiState.settings.settingChangeCooldownEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Setting-Change Cooldown",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = if (uiState.settings.settingChangeCooldownEnabled) {
+                                        "${uiState.settings.settingChangeCooldownMinutes}m delay + notification"
+                                    } else {
+                                        "Optional"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = if (uiState.settings.settingChangeCooldownEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = uiState.settings.settingChangeCooldownEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSetting(
+                                    "settingChangeCooldownEnabled",
+                                    "Disable Setting Cooldown"
+                                ) { it.copy(settingChangeCooldownEnabled = enabled) }
+                            },
+                            modifier = Modifier.testTag("toggle_setting_cooldown")
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(1 to "1m", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "1h", 1440 to "24h").forEach { (mins, lbl) ->
+                            FilterChip(
+                                selected = uiState.settings.settingChangeCooldownMinutes == mins,
+                                onClick = {
+                                    onUpdateSetting(
+                                        "settingChangeCooldownMinutes:$mins",
+                                        "Set Cooldown to $lbl"
+                                    ) {
+                                        it.copy(
+                                            settingChangeCooldownEnabled = true,
+                                            settingChangeCooldownMinutes = mins
+                                        )
+                                    }
+                                },
+                                label = { Text(lbl) },
+                                modifier = Modifier.testTag("setting_cooldown_$mins")
+                            )
+                        }
+                        FilterChip(
+                            selected = uiState.settings.settingChangeCooldownMinutes !in listOf(1, 5, 15, 30, 60, 1440),
+                            onClick = { showCustomCooldownDialog = true },
+                            label = { Text("Custom") },
+                            modifier = Modifier.testTag("setting_cooldown_custom")
+                        )
+                    }
+                }
+            }
+        }
+
         item {
             Text(
-                text = "Anti-Tamper & Bypass Prevention",
+                text = "Protections",
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(top = 4.dp)
             )
@@ -144,42 +256,45 @@ fun HardeningScreen(
 
         item {
             ShieldToggleCard(
-                title = "Block Viewing App in Settings",
-                description = "Intercepts System Settings, App Info, Accessibility & Device Admin screens mentioning SelfGuard during active locks",
+                title = "Hide App in Settings",
                 icon = Icons.Filled.SettingsApplications,
                 checked = uiState.settings.antiSettingsView,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_anti_settings",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(antiSettingsView = enabled) }
+                    onUpdateSetting("antiSettingsView", "Disable Hide in Settings") {
+                        it.copy(antiSettingsView = enabled)
+                    }
                 }
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Anti-Restart / Power Menu Shield",
-                description = "Dismisses software Power Off & Restart menus while an active lock is running (hardware long-press resets are OS-level)",
+                title = "Anti-Restart / Power Menu",
                 icon = Icons.Filled.PowerSettingsNew,
                 checked = uiState.settings.antiPowerRestart,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_anti_power",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(antiPowerRestart = enabled) }
+                    onUpdateSetting("antiPowerRestart", "Disable Anti-Restart Shield") {
+                        it.copy(antiPowerRestart = enabled)
+                    }
                 }
             )
         }
 
         item {
             ShieldToggleCard(
-                title = "Auto-Block Newly Installed Apps",
-                description = "Automatically locks any new app installed while a commitment lock is active",
+                title = "Auto-Block New Apps",
                 icon = Icons.Filled.AppBlocking,
                 checked = uiState.settings.autoBlockNewApps,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_auto_block_new",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(autoBlockNewApps = enabled) }
+                    onUpdateSetting("autoBlockNewApps", "Disable Auto-Block New Apps") {
+                        it.copy(autoBlockNewApps = enabled)
+                    }
                 }
             )
         }
@@ -187,56 +302,150 @@ fun HardeningScreen(
         item {
             ShieldToggleCard(
                 title = "Reinstall Memory Lock",
-                description = "Persists app locks even if a blocked app is uninstalled and reinstalled later",
                 icon = Icons.Filled.SyncLock,
                 checked = uiState.settings.reinstallMemoryLock,
                 lockedByStrictMode = uiState.isMasterLocked,
                 tag = "toggle_reinstall_memory",
                 onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(reinstallMemoryLock = enabled) }
+                    onUpdateSetting("reinstallMemoryLock", "Disable Reinstall Memory") {
+                        it.copy(reinstallMemoryLock = enabled)
+                    }
                 }
             )
         }
 
         item {
+            ShieldToggleCard(
+                title = "16-Char Typing Challenge",
+                icon = Icons.Filled.Password,
+                checked = uiState.settings.challengeLockEnabled,
+                lockedByStrictMode = uiState.isMasterLocked,
+                tag = "toggle_challenge_lock",
+                onCheckedChange = { enabled ->
+                    onUpdateSetting("challengeLockEnabled", "Disable Typing Challenge") {
+                        it.copy(challengeLockEnabled = enabled)
+                    }
+                }
+            )
+        }
+
+        item {
+            val scheduleActiveNow = GuardDecisionEngine.isWithinFocusSchedule(
+                uiState.settings,
+                GuardDecisionEngine.currentMinuteOfDay(uiState.nowMs)
+            )
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AdminPanelSettings,
-                        contentDescription = "Uninstall prevention",
-                        tint = if (uiState.permissions.deviceAdminEnabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.tertiary
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Schedule,
+                                contentDescription = "Focus schedule",
+                                tint = if (uiState.settings.scheduleEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(text = "Daily Focus Schedule", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "${GuardDecisionEngine.formatMinuteOfDay(uiState.settings.scheduleStartMinutes)} – ${GuardDecisionEngine.formatMinuteOfDay(uiState.settings.scheduleEndMinutes)}" +
+                                        if (scheduleActiveNow) " • ACTIVE" else "",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                    color = if (scheduleActiveNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Uninstall & Reboot Guard",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = if (uiState.permissions.deviceAdminEnabled) {
-                                "Device Admin active: blocks direct uninstall and restarts shield on reboot."
-                            } else {
-                                "Activate Device Admin to prevent direct uninstall and enable boot protection."
+                        Switch(
+                            checked = uiState.settings.scheduleEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSetting("scheduleEnabled", "Disable Focus Schedule") {
+                                    it.copy(scheduleEnabled = enabled)
+                                }
                             },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            modifier = Modifier.testTag("toggle_focus_schedule")
                         )
                     }
-                    if (!uiState.permissions.deviceAdminEnabled) {
-                        Spacer(modifier = Modifier.width(8.dp))
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = uiState.settings.scheduleStartMinutes == 9 * 60 && uiState.settings.scheduleEndMinutes == 17 * 60,
+                            onClick = {
+                                onUpdateSetting("schedulePreset", "Update Focus Schedule") {
+                                    it.copy(scheduleEnabled = true, scheduleStartMinutes = 9 * 60, scheduleEndMinutes = 17 * 60)
+                                }
+                            },
+                            label = { Text("09:00–17:00") },
+                            modifier = Modifier.testTag("schedule_preset_work")
+                        )
+                        FilterChip(
+                            selected = uiState.settings.scheduleStartMinutes == 22 * 60 && uiState.settings.scheduleEndMinutes == 7 * 60,
+                            onClick = {
+                                onUpdateSetting("schedulePreset", "Update Focus Schedule") {
+                                    it.copy(scheduleEnabled = true, scheduleStartMinutes = 22 * 60, scheduleEndMinutes = 7 * 60)
+                                }
+                            },
+                            label = { Text("22:00–07:00") },
+                            modifier = Modifier.testTag("schedule_preset_sleep")
+                        )
+                        FilterChip(
+                            selected = uiState.settings.scheduleStartMinutes == 7 * 60 && uiState.settings.scheduleEndMinutes == 23 * 60,
+                            onClick = {
+                                onUpdateSetting("schedulePreset", "Update Focus Schedule") {
+                                    it.copy(scheduleEnabled = true, scheduleStartMinutes = 7 * 60, scheduleEndMinutes = 23 * 60)
+                                }
+                            },
+                            label = { Text("07:00–23:00") },
+                            modifier = Modifier.testTag("schedule_preset_allday")
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!uiState.permissions.deviceAdminEnabled) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AdminPanelSettings,
+                            contentDescription = "Uninstall prevention",
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Device Admin Protection",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
                         OutlinedButton(
                             onClick = onRequestDeviceAdmin,
                             modifier = Modifier
@@ -250,12 +459,11 @@ fun HardeningScreen(
             }
         }
 
-        // 3. Infraction & Shield Activity Log
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
+                    .padding(top = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -266,10 +474,7 @@ fun HardeningScreen(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Shield Activity & Warnings",
-                        style = MaterialTheme.typography.titleLarge
-                    )
+                    Text(text = "Activity Log", style = MaterialTheme.typography.titleLarge)
                 }
                 if (uiState.events.isNotEmpty()) {
                     TextButton(
@@ -296,7 +501,7 @@ fun HardeningScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Text(
-                        text = "No blocked attempts or warnings recorded yet. When SelfGuard intercepts an app, Shorts feed, blocked site, or Settings tamper, it appears here.",
+                        text = "No events yet",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
@@ -312,14 +517,57 @@ fun HardeningScreen(
 
     if (showCommitmentDialog) {
         DurationPickerDialog(
-            title = "Strict Commitment Lock",
-            subtitle = "Locks all active shields and anti-tamper protections for 1, 2, 7, 8, 30 days or custom duration.",
+            title = "Strict Commitment",
             showStrictOptions = false,
-            confirmLabel = "Engage Commitment",
+            confirmLabel = "Engage",
             onDismiss = { showCommitmentDialog = false },
-            onConfirm = { durationMs, _, _ ->
+            onConfirm = { durationMs, _, _, _ ->
                 showCommitmentDialog = false
                 onEngageMasterCommitment(durationMs)
+            }
+        )
+    }
+
+    if (showCustomCooldownDialog) {
+        var minsInput by remember { mutableStateOf(uiState.settings.settingChangeCooldownMinutes.toString()) }
+        val parsed = minsInput.toIntOrNull()?.coerceIn(1, 1440) ?: 0
+        AlertDialog(
+            onDismissRequest = { showCustomCooldownDialog = false },
+            title = { Text("Custom Cooldown (Minutes)") },
+            text = {
+                OutlinedTextField(
+                    value = minsInput,
+                    onValueChange = { minsInput = it.filter(Char::isDigit).take(4) },
+                    label = { Text("Minutes (1–1440)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("custom_cooldown_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (parsed > 0) {
+                            showCustomCooldownDialog = false
+                            onUpdateSetting(
+                                "settingChangeCooldownMinutes:$parsed",
+                                "Set Cooldown to ${parsed}m"
+                            ) {
+                                it.copy(
+                                    settingChangeCooldownEnabled = true,
+                                    settingChangeCooldownMinutes = parsed
+                                )
+                            }
+                        }
+                    },
+                    enabled = parsed > 0,
+                    modifier = Modifier.testTag("custom_cooldown_confirm")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomCooldownDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -356,7 +604,7 @@ private fun EventLogCard(event: GuardEventEntity) {
             }
             Text(
                 text = event.detail,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(

@@ -21,6 +21,13 @@ data class GuardRuntimeSnapshot(
     val webRules: List<BlockedWebRuleEntity> = emptyList()
 )
 
+sealed class CooldownActionResult {
+    data class Completed(val message: String) : CooldownActionResult()
+    data class Queued(val label: String, val readyAtMs: Long) : CooldownActionResult()
+    data class Waiting(val label: String, val readyAtMs: Long) : CooldownActionResult()
+    data class Blocked(val reason: String) : CooldownActionResult()
+}
+
 class GuardRepository(
     private val context: Context,
     private val database: SelfGuardDatabase,
@@ -29,6 +36,7 @@ class GuardRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lockedAppDao = database.lockedAppDao()
     private val webRuleDao = database.blockedWebRuleDao()
+    private val pendingChangeDao = database.pendingChangeDao()
     private val eventDao = database.guardEventDao()
 
     private val _snapshot = MutableStateFlow(GuardRuntimeSnapshot())
@@ -37,6 +45,7 @@ class GuardRepository(
     val settingsFlow: Flow<GuardSettingsState> = preferences.settingsFlow
     val lockedAppsFlow: Flow<List<LockedAppEntity>> = lockedAppDao.observeAll()
     val webRulesFlow: Flow<List<BlockedWebRuleEntity>> = webRuleDao.observeAll()
+    val pendingChangesFlow: Flow<List<PendingChangeEntity>> = pendingChangeDao.observeAll()
     val eventsFlow: Flow<List<GuardEventEntity>> = eventDao.observeRecent()
 
     private val lastWarningTimestampByKey = ConcurrentHashMap<String, Long>()
@@ -78,7 +87,7 @@ class GuardRepository(
         for (resolveInfo in resolved) {
             val pkg = resolveInfo.activityInfo?.packageName ?: continue
             if (pkg == selfPkg || pkg in GuardDecisionEngine.SETTINGS_PACKAGES) continue
-            val label = resolveInfo.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+            val label = resolveInfo.loadLabel(pm).toString().takeIf { it.isNotBlank() } ?: pkg
             installedMap.putIfAbsent(
                 pkg,
                 InstalledAppInfo(
@@ -106,17 +115,23 @@ class GuardRepository(
         appName: String,
         durationMs: Long,
         isStrictLocked: Boolean = true,
-        blockInstalledReinstall: Boolean = true
+        blockInstalledReinstall: Boolean = true,
+        unlockCooldownMinutes: Int = 0
     ): Result<LockedAppEntity> {
         val now = System.currentTimeMillis()
         val existing = lockedAppDao.getByPackage(packageName)
         val newUntil = if (durationMs <= 0L) 0L else now + durationMs
 
-        // Strict lock prevents shortening an active lock timer
+        // Strict lock prevents shortening an active lock timer or lowering cooldown
         if (existing != null && existing.isLocked && existing.isStrictLocked && existing.lockedUntilMs > now) {
             if (newUntil != 0L && newUntil < existing.lockedUntilMs) {
-                return Result.failure(IllegalStateException("Strict lock active: duration can only be extended, not shortened."))
+                return Result.failure(IllegalStateException("Strict lock active: can only extend duration."))
             }
+        }
+        val effectiveCooldown = if (existing != null && existing.isLocked && existing.unlockCooldownMinutes > unlockCooldownMinutes) {
+            existing.unlockCooldownMinutes
+        } else {
+            unlockCooldownMinutes
         }
 
         val entity = LockedAppEntity(
@@ -126,27 +141,57 @@ class GuardRepository(
             lockedUntilMs = newUntil,
             isStrictLocked = isStrictLocked,
             blockInstalledReinstall = blockInstalledReinstall,
+            unlockCooldownMinutes = effectiveCooldown,
             createdAtMs = existing?.createdAtMs ?: now,
             lastTriggeredMs = existing?.lastTriggeredMs ?: 0L,
             attemptCount = existing?.attemptCount ?: 0
         )
         lockedAppDao.upsert(entity)
+        pendingChangeDao.deleteById("app:$packageName")
         return Result.success(entity)
     }
 
-    suspend fun unlockApp(packageName: String): Result<Unit> {
+    suspend fun requestOrUnlockApp(packageName: String): CooldownActionResult {
         val now = System.currentTimeMillis()
-        val existing = lockedAppDao.getByPackage(packageName) ?: return Result.success(Unit)
+        val existing = lockedAppDao.getByPackage(packageName)
+            ?: return CooldownActionResult.Completed("App unlocked.")
         val settings = _snapshot.value.settings
         if (!GuardDecisionEngine.canUnlockOrModifyApp(existing, settings, now)) {
-            return Result.failure(
-                IllegalStateException(
-                    "Locked until ${GuardDecisionEngine.formatRemainingTime(existing.lockedUntilMs, now)}"
-                )
+            return CooldownActionResult.Blocked(
+                "Locked for ${GuardDecisionEngine.formatRemainingTime(existing.lockedUntilMs, now)}"
             )
         }
+
+        val cooldownMins = maxOf(
+            existing.unlockCooldownMinutes,
+            if (settings.settingChangeCooldownEnabled) settings.settingChangeCooldownMinutes else 0
+        )
+        val pendingId = "app:$packageName"
+        if (cooldownMins > 0) {
+            val pending = pendingChangeDao.getById(pendingId)
+            if (pending == null) {
+                val readyAt = now + cooldownMins * 60_000L
+                pendingChangeDao.upsert(
+                    PendingChangeEntity(
+                        id = pendingId,
+                        actionType = PendingActionType.UNLOCK_APP,
+                        targetKey = packageName,
+                        targetLabel = "Unlock ${existing.appName}",
+                        requestedAtMs = now,
+                        readyAtMs = readyAt,
+                        notified = false
+                    )
+                )
+                return CooldownActionResult.Queued("Unlock ${existing.appName}", readyAt)
+            } else if (now < pending.readyAtMs) {
+                return CooldownActionResult.Waiting(pending.targetLabel, pending.readyAtMs)
+            } else {
+                pendingChangeDao.deleteById(pendingId)
+            }
+        }
+
         lockedAppDao.deleteByPackage(packageName)
-        return Result.success(Unit)
+        return CooldownActionResult.Completed("${existing.appName} unlocked.")
     }
 
     suspend fun activateUrgeShield(durationMs: Long) {
@@ -223,51 +268,228 @@ class GuardRepository(
         return Result.success(Unit)
     }
 
-    suspend fun toggleWebRule(rule: BlockedWebRuleEntity): Result<Unit> {
+    suspend fun requestOrToggleWebRule(rule: BlockedWebRuleEntity): CooldownActionResult {
         val now = System.currentTimeMillis()
         val settings = _snapshot.value.settings
         if (rule.isEnabled && (!GuardDecisionEngine.canDisableShield(settings, now) || rule.lockedUntilMs > now)) {
-            return Result.failure(IllegalStateException("Cannot disable web rule during an active strict lock."))
+            return CooldownActionResult.Blocked("Locked during active strict commitment.")
+        }
+        if (rule.isEnabled && settings.settingChangeCooldownEnabled && settings.settingChangeCooldownMinutes > 0) {
+            val pendingId = "web_disable:${rule.id}"
+            val pending = pendingChangeDao.getById(pendingId)
+            if (pending == null) {
+                val readyAt = now + settings.settingChangeCooldownMinutes * 60_000L
+                pendingChangeDao.upsert(
+                    PendingChangeEntity(
+                        id = pendingId,
+                        actionType = PendingActionType.DISABLE_WEB_RULE,
+                        targetKey = rule.id.toString(),
+                        targetLabel = "Disable ${rule.pattern}",
+                        requestedAtMs = now,
+                        readyAtMs = readyAt
+                    )
+                )
+                return CooldownActionResult.Queued("Disable ${rule.pattern}", readyAt)
+            } else if (now < pending.readyAtMs) {
+                return CooldownActionResult.Waiting(pending.targetLabel, pending.readyAtMs)
+            } else {
+                pendingChangeDao.deleteById(pendingId)
+            }
         }
         webRuleDao.upsert(rule.copy(isEnabled = !rule.isEnabled))
-        return Result.success(Unit)
+        return CooldownActionResult.Completed("Updated ${rule.pattern}")
     }
 
-    suspend fun deleteWebRule(rule: BlockedWebRuleEntity): Result<Unit> {
+    suspend fun requestOrDeleteWebRule(rule: BlockedWebRuleEntity): CooldownActionResult {
         val now = System.currentTimeMillis()
         val settings = _snapshot.value.settings
         if (rule.isEnabled && (!GuardDecisionEngine.canDisableShield(settings, now) || rule.lockedUntilMs > now)) {
-            return Result.failure(IllegalStateException("Cannot remove active rule during strict lock."))
+            return CooldownActionResult.Blocked("Locked during active strict commitment.")
+        }
+        if (rule.isEnabled && settings.settingChangeCooldownEnabled && settings.settingChangeCooldownMinutes > 0) {
+            val pendingId = "web_delete:${rule.id}"
+            val pending = pendingChangeDao.getById(pendingId)
+            if (pending == null) {
+                val readyAt = now + settings.settingChangeCooldownMinutes * 60_000L
+                pendingChangeDao.upsert(
+                    PendingChangeEntity(
+                        id = pendingId,
+                        actionType = PendingActionType.DELETE_WEB_RULE,
+                        targetKey = rule.id.toString(),
+                        targetLabel = "Delete ${rule.pattern}",
+                        requestedAtMs = now,
+                        readyAtMs = readyAt
+                    )
+                )
+                return CooldownActionResult.Queued("Delete ${rule.pattern}", readyAt)
+            } else if (now < pending.readyAtMs) {
+                return CooldownActionResult.Waiting(pending.targetLabel, pending.readyAtMs)
+            } else {
+                pendingChangeDao.deleteById(pendingId)
+            }
         }
         webRuleDao.deleteById(rule.id)
-        return Result.success(Unit)
+        return CooldownActionResult.Completed("Removed ${rule.pattern}")
     }
 
-    suspend fun updateShieldSettings(transform: (GuardSettingsState) -> GuardSettingsState): Result<Unit> {
+    suspend fun requestOrUpdateSetting(
+        settingKey: String,
+        label: String,
+        transform: (GuardSettingsState) -> GuardSettingsState
+    ): CooldownActionResult {
         val now = System.currentTimeMillis()
         val current = _snapshot.value.settings
         val proposed = transform(current)
-        if (!GuardDecisionEngine.canDisableShield(current, now)) {
-            // During strict master lock, disallow weakening active shields
-            val weakened = (!proposed.blockYoutubeShorts && current.blockYoutubeShorts) ||
-                (!proposed.blockFacebookReels && current.blockFacebookReels) ||
-                (!proposed.blockInstagramReels && current.blockInstagramReels) ||
-                (!proposed.blockTiktok && current.blockTiktok) ||
-                (!proposed.antiSettingsView && current.antiSettingsView) ||
-                (!proposed.antiPowerRestart && current.antiPowerRestart) ||
-                (!proposed.strictModeActive && current.strictModeActive) ||
-                (proposed.warningThreshold > current.warningThreshold) ||
-                (proposed.lockdownDurationMinutes < current.lockdownDurationMinutes)
-            if (weakened) {
-                return Result.failure(
-                    IllegalStateException(
-                        "Strict Guard active for ${GuardDecisionEngine.formatRemainingTime(current.masterLockUntilMs, now)}. Shields cannot be weakened."
+        val weakened = isSettingWeakened(current, proposed)
+
+        if (!GuardDecisionEngine.canDisableShield(current, now) && weakened) {
+            return CooldownActionResult.Blocked(
+                "Strict lock active (${GuardDecisionEngine.formatRemainingTime(current.masterLockUntilMs, now)})"
+            )
+        }
+
+        if (weakened && current.settingChangeCooldownEnabled && current.settingChangeCooldownMinutes > 0) {
+            val baseKey = settingKey.substringBefore(":")
+            val pendingId = "setting:$baseKey"
+            val pending = pendingChangeDao.getById(pendingId)
+            if (pending == null) {
+                val readyAt = now + current.settingChangeCooldownMinutes * 60_000L
+                pendingChangeDao.upsert(
+                    PendingChangeEntity(
+                        id = pendingId,
+                        actionType = PendingActionType.DISABLE_SETTING,
+                        targetKey = settingKey,
+                        targetLabel = label,
+                        requestedAtMs = now,
+                        readyAtMs = readyAt
                     )
                 )
+                return CooldownActionResult.Queued(label, readyAt)
+            } else if (now < pending.readyAtMs) {
+                return CooldownActionResult.Waiting(pending.targetLabel, pending.readyAtMs)
+            } else {
+                pendingChangeDao.deleteById(pendingId)
             }
         }
+
         preferences.update { proposed }
-        return Result.success(Unit)
+        return CooldownActionResult.Completed("Updated")
+    }
+
+    suspend fun updateShieldSettings(transform: (GuardSettingsState) -> GuardSettingsState): Result<Unit> {
+        return when (val res = requestOrUpdateSetting("general", "Update Settings", transform)) {
+            is CooldownActionResult.Completed -> Result.success(Unit)
+            is CooldownActionResult.Blocked -> Result.failure(IllegalStateException(res.reason))
+            is CooldownActionResult.Queued -> Result.failure(
+                IllegalStateException("Cooldown started (${GuardDecisionEngine.formatRemainingTime(res.readyAtMs)})")
+            )
+            is CooldownActionResult.Waiting -> Result.failure(
+                IllegalStateException("Cooldown active (${GuardDecisionEngine.formatRemainingTime(res.readyAtMs)})")
+            )
+        }
+    }
+
+    suspend fun confirmReadyPendingChange(item: PendingChangeEntity): CooldownActionResult {
+        val now = System.currentTimeMillis()
+        if (now < item.readyAtMs) {
+            return CooldownActionResult.Waiting(item.targetLabel, item.readyAtMs)
+        }
+        return when (item.actionType) {
+            PendingActionType.UNLOCK_APP -> requestOrUnlockApp(item.targetKey)
+            PendingActionType.DISABLE_WEB_RULE -> {
+                val id = item.targetKey.toLongOrNull() ?: return CooldownActionResult.Blocked("Invalid rule")
+                val rule = webRuleDao.getById(id) ?: run {
+                    pendingChangeDao.deleteById(item.id)
+                    return CooldownActionResult.Completed("Rule removed")
+                }
+                requestOrToggleWebRule(rule)
+            }
+            PendingActionType.DELETE_WEB_RULE -> {
+                val id = item.targetKey.toLongOrNull() ?: return CooldownActionResult.Blocked("Invalid rule")
+                val rule = webRuleDao.getById(id) ?: run {
+                    pendingChangeDao.deleteById(item.id)
+                    return CooldownActionResult.Completed("Rule removed")
+                }
+                requestOrDeleteWebRule(rule)
+            }
+            PendingActionType.DISABLE_SETTING -> {
+                val res = applyPendingSettingKey(item.targetKey)
+                if (res is CooldownActionResult.Completed) {
+                    pendingChangeDao.deleteById(item.id)
+                }
+                res
+            }
+        }
+    }
+
+    suspend fun cancelPendingChange(id: String) {
+        pendingChangeDao.deleteById(id)
+    }
+
+    suspend fun getDueUnnotifiedPendingChanges(nowMs: Long): List<PendingChangeEntity> {
+        return pendingChangeDao.getDueUnnotified(nowMs)
+    }
+
+    suspend fun markPendingChangeNotified(id: String) {
+        pendingChangeDao.markNotified(id)
+    }
+
+    private suspend fun applyPendingSettingKey(key: String): CooldownActionResult {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value.settings
+        if (!GuardDecisionEngine.canDisableShield(current, now)) {
+            return CooldownActionResult.Blocked("Strict lock active")
+        }
+        val baseKey = key.substringBefore(":")
+        val intValue = key.substringAfter(":", "").toIntOrNull()
+        preferences.update { state ->
+            when (baseKey) {
+                "blockYoutubeShorts" -> state.copy(blockYoutubeShorts = false)
+                "blockFacebookReels" -> state.copy(blockFacebookReels = false)
+                "blockInstagramReels" -> state.copy(blockInstagramReels = false)
+                "blockTiktok" -> state.copy(blockTiktok = false)
+                "blockSnapchatSpotlight" -> state.copy(blockSnapchatSpotlight = false)
+                "antiSettingsView" -> state.copy(antiSettingsView = false)
+                "antiPowerRestart" -> state.copy(antiPowerRestart = false)
+                "autoBlockNewApps" -> state.copy(autoBlockNewApps = false)
+                "reinstallMemoryLock" -> state.copy(reinstallMemoryLock = false)
+                "challengeLockEnabled" -> state.copy(challengeLockEnabled = false)
+                "scheduleEnabled" -> state.copy(scheduleEnabled = false)
+                "vpnFilterEnabled" -> state.copy(vpnFilterEnabled = false)
+                "settingChangeCooldownEnabled" -> state.copy(settingChangeCooldownEnabled = false)
+                "settingChangeCooldownMinutes" -> if (intValue != null) {
+                    state.copy(settingChangeCooldownMinutes = intValue.coerceIn(1, 1440))
+                } else state
+                "warningThreshold" -> if (intValue != null) {
+                    state.copy(warningThreshold = intValue.coerceIn(1, 20))
+                } else state
+                "lockdownDurationMinutes" -> if (intValue != null) {
+                    state.copy(lockdownDurationMinutes = intValue.coerceIn(1, 120))
+                } else state
+                else -> state
+            }
+        }
+        return CooldownActionResult.Completed("Applied")
+    }
+
+    private fun isSettingWeakened(current: GuardSettingsState, proposed: GuardSettingsState): Boolean {
+        return (!proposed.blockYoutubeShorts && current.blockYoutubeShorts) ||
+            (!proposed.blockFacebookReels && current.blockFacebookReels) ||
+            (!proposed.blockInstagramReels && current.blockInstagramReels) ||
+            (!proposed.blockTiktok && current.blockTiktok) ||
+            (!proposed.blockSnapchatSpotlight && current.blockSnapchatSpotlight) ||
+            (!proposed.antiSettingsView && current.antiSettingsView) ||
+            (!proposed.antiPowerRestart && current.antiPowerRestart) ||
+            (!proposed.autoBlockNewApps && current.autoBlockNewApps) ||
+            (!proposed.reinstallMemoryLock && current.reinstallMemoryLock) ||
+            (!proposed.strictModeActive && current.strictModeActive) ||
+            (!proposed.challengeLockEnabled && current.challengeLockEnabled) ||
+            (!proposed.scheduleEnabled && current.scheduleEnabled) ||
+            (!proposed.vpnFilterEnabled && current.vpnFilterEnabled) ||
+            (!proposed.settingChangeCooldownEnabled && current.settingChangeCooldownEnabled) ||
+            (current.settingChangeCooldownEnabled && proposed.settingChangeCooldownMinutes < current.settingChangeCooldownMinutes) ||
+            (proposed.warningThreshold > current.warningThreshold) ||
+            (proposed.lockdownDurationMinutes < current.lockdownDurationMinutes)
     }
 
     suspend fun setDarkModePreferred(dark: Boolean) {

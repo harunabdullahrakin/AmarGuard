@@ -124,6 +124,42 @@ object GuardDecisionEngine {
         return !isMasterLockActive(settings, nowMs) && settings.lockdownUntilMs <= nowMs
     }
 
+    fun currentMinuteOfDay(nowMs: Long = System.currentTimeMillis()): Int {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        return cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+    }
+
+    fun isWithinFocusSchedule(settings: GuardSettingsState, minuteOfDay: Int): Boolean {
+        if (!settings.scheduleEnabled) return false
+        val start = settings.scheduleStartMinutes.coerceIn(0, 1439)
+        val end = settings.scheduleEndMinutes.coerceIn(0, 1439)
+        if (start == end) return true
+        return if (start < end) {
+            minuteOfDay in start until end
+        } else {
+            // Overnight schedule (e.g., 22:00 to 07:00)
+            minuteOfDay >= start || minuteOfDay < end
+        }
+    }
+
+    fun formatMinuteOfDay(minuteOfDay: Int): String {
+        val clamped = minuteOfDay.coerceIn(0, 1439)
+        val h = clamped / 60
+        val m = clamped % 60
+        return String.format(java.util.Locale.US, "%02d:%02d", h, m)
+    }
+
+    fun generateChallengeCode(length: Int = 16): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val random = java.security.SecureRandom()
+        return buildString(length) {
+            repeat(length) { idx ->
+                if (idx > 0 && idx % 4 == 0) append('-')
+                append(alphabet[random.nextInt(alphabet.length)])
+            }
+        }
+    }
+
     fun matchesBlockedHost(host: String, rules: List<BlockedWebRuleEntity>, nowMs: Long = System.currentTimeMillis()): BlockedWebRuleEntity? {
         val cleanHost = host.trim().lowercase().trimEnd('.')
         if (cleanHost.isEmpty()) return null
@@ -187,7 +223,8 @@ object GuardDecisionEngine {
         settings: GuardSettingsState,
         lockedApps: Map<String, LockedAppEntity>,
         webRules: List<BlockedWebRuleEntity>,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        minuteOfDay: Int = currentMinuteOfDay(nowMs)
     ): GuardDecision {
         // 0. If 5-minute device penalty lockdown is active, block everything except SelfGuard lock screen & phone dialer
         if (settings.lockdownUntilMs > nowMs &&
@@ -201,9 +238,11 @@ object GuardDecisionEngine {
 
         val combinedTextLower = visibleTexts.joinToString(" ").lowercase()
         val combinedIdsLower = visibleViewIds.joinToString(" ").lowercase()
+        val scheduleActiveNow = isWithinFocusSchedule(settings, minuteOfDay)
 
-        // 1. Anti-Power / Restart Menu Shield during active lock or strict mode
+        // 1. Anti-Power / Restart Menu Shield during active lock, schedule, or strict mode
         val hasActiveCommitment = isMasterLockActive(settings, nowMs) ||
+            scheduleActiveNow ||
             lockedApps.values.any { isAppActivelyLocked(it, nowMs) }
         if (settings.antiPowerRestart && hasActiveCommitment &&
             (foregroundPackage == "android" || foregroundPackage == "com.android.systemui")
@@ -237,14 +276,18 @@ object GuardDecisionEngine {
             }
         }
 
-        // 3. Direct App Lock Check
+        // 3. Direct App Lock Check (timed lock OR active Focus Schedule)
         val lockedApp = lockedApps[foregroundPackage]
-        if (lockedApp != null && isAppActivelyLocked(lockedApp, nowMs)) {
+        if (lockedApp != null && (isAppActivelyLocked(lockedApp, nowMs) || scheduleActiveNow)) {
             return GuardDecision.BlockApp(
                 packageName = lockedApp.packageName,
                 appName = lockedApp.appName,
                 lockedUntilMs = lockedApp.lockedUntilMs,
-                reason = "${lockedApp.appName} is currently locked by SelfGuard"
+                reason = if (scheduleActiveNow) {
+                    "${lockedApp.appName} is blocked during your Focus Schedule"
+                } else {
+                    "${lockedApp.appName} is currently locked by SelfGuard"
+                }
             )
         }
 

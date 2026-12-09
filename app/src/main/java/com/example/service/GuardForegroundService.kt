@@ -62,9 +62,37 @@ class GuardForegroundService : Service() {
                     app.repository.clearExpiredLockdownIfNeeded()
                     app.overlayManager.forceClearAll()
                 }
-                delay(5000L)
+
+                val dueChanges = app.repository.getDueUnnotifiedPendingChanges(now)
+                for (item in dueChanges) {
+                    app.repository.markPendingChangeNotified(item.id)
+                    nm?.notify(
+                        3000 + (item.id.hashCode() and 0x7FFF),
+                        buildCooldownReadyNotification(item.targetLabel)
+                    )
+                }
+
+                delay(3000L)
             }
         }
+    }
+
+    private fun buildCooldownReadyNotification(targetLabel: String): Notification {
+        val intent = Intent(this, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(
+            this,
+            targetLabel.hashCode(),
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, SelfGuardApplication.CHANNEL_GUARD_ALERTS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Cooldown Complete")
+            .setContentText("Ready to unlock: $targetLabel")
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pending)
+            .build()
     }
 
     private fun registerDynamicPackageReceiver() {

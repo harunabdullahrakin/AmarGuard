@@ -151,4 +151,31 @@ class GuardDecisionEngineTest {
         )
         assertTrue(decision is GuardDecision.DeviceLockdownActive)
     }
+
+    @Test
+    fun `focus schedule enforces daytime and overnight windows`() {
+        val workSchedule = GuardSettingsState(
+            scheduleEnabled = true,
+            scheduleStartMinutes = 9 * 60,
+            scheduleEndMinutes = 17 * 60
+        )
+        assertTrue(GuardDecisionEngine.isWithinFocusSchedule(workSchedule, 12 * 60))
+        assertFalse(GuardDecisionEngine.isWithinFocusSchedule(workSchedule, 20 * 60))
+
+        val nightSchedule = GuardSettingsState(
+            scheduleEnabled = true,
+            scheduleStartMinutes = 22 * 60,
+            scheduleEndMinutes = 7 * 60
+        )
+        assertTrue(GuardDecisionEngine.isWithinFocusSchedule(nightSchedule, 23 * 60))
+        assertTrue(GuardDecisionEngine.isWithinFocusSchedule(nightSchedule, 2 * 60))
+        assertFalse(GuardDecisionEngine.isWithinFocusSchedule(nightSchedule, 14 * 60))
+    }
+
+    @Test
+    fun `challenge code generates grouped 16 char string`() {
+        val code = GuardDecisionEngine.generateChallengeCode(16)
+        assertEquals(19, code.length) // 16 chars + 3 dashes
+        assertEquals(4, code.split("-").size)
+    }
 }
