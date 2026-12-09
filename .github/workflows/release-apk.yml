@@ -72,6 +72,9 @@ jobs:
               echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
             fi
           fi
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -247,7 +250,7 @@ jobs:
 
   build-macos:
     name: Build Desktop (macos)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 25
 
     steps:

@@ -121,15 +121,17 @@ const HOSTS_END = "# END AMARGUARD SYNCED BLOCKLIST";
 const SAFE_WIN_EXE_REGEX = /^[a-zA-Z0-9._\-]{1,120}\.exe$/i;
 const SAFE_UNIX_PROC_REGEX = /^[a-zA-Z0-9._\-]{1,120}$/;
 const SAFE_DOMAIN_REGEX = /^[a-z0-9.-]{1,253}$/;
+const SAFE_CHROME_EXT_ID_REGEX = /^[a-p]{32}$/;
+const ALLOWED_EXT_COOLDOWNS = new Set([15, 60, 360, 1440]);
+const CHROME_EXT_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
 const NETWORK_TIMEOUT_MS = 15_000;
 const OAUTH_TIMEOUT_MS = 180_000;
-const PREFERRED_OAUTH_PORT = 48155;
 
 let mainWindow = null;
 let syncTimer = null;
 let processGuardTimer = null;
 let activeSyncPromise = null;
-let activeOAuthServer = null;
+let activeOAuthWindow = null;
 let activeOAuthTimer = null;
 
 // Global crash guards so transient network/FS errors never kill the desktop app
@@ -158,15 +160,50 @@ function stateFilePath() {
   return path.join(app.getPath("userData"), "amarguard-state.json");
 }
 
+const DEFAULT_LOCAL_PROFILE = {
+  shieldEnabled: true,
+  blockYoutubeShorts: true,
+  blockInstagramReels: true,
+  blockFacebookReels: true,
+  blockTiktok: true,
+  blockSnapchatSpotlight: false,
+};
+
+const DEFAULT_EXTENSION_LOCK = {
+  enabled: false,
+  extensionId: "",
+  cooldownMinutes: 15,
+  unlockRequestedAtMs: 0,
+  unlockReadyAtMs: 0,
+  policyStatus: "Not locked",
+};
+
+function sanitizeExtensionLock(raw) {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_EXTENSION_LOCK };
+  const extId = String(raw.extensionId || "").trim().toLowerCase();
+  const validExtId = SAFE_CHROME_EXT_ID_REGEX.test(extId) ? extId : "";
+  const mins = ALLOWED_EXT_COOLDOWNS.has(Number(raw.cooldownMinutes)) ? Number(raw.cooldownMinutes) : 15;
+  return {
+    enabled: Boolean(raw.enabled) && Boolean(validExtId),
+    extensionId: validExtId,
+    cooldownMinutes: mins,
+    unlockRequestedAtMs: Number(raw.unlockRequestedAtMs || 0),
+    unlockReadyAtMs: Number(raw.unlockReadyAtMs || 0),
+    policyStatus: typeof raw.policyStatus === "string" ? raw.policyStatus : "Not locked",
+  };
+}
+
 function defaultState() {
   return {
     platform: CURRENT_PLATFORM,
     session: null,
+    localMode: false,
     deviceId: buildSafeDocId(`${CURRENT_PLATFORM.code.toLowerCase()}_${os.hostname()}_${crypto.randomUUID()}`, "dev"),
-    profile: null,
+    profile: { ...DEFAULT_LOCAL_PROFILE },
     webRules: [],
     lockedApps: [],
     devices: [],
+    extensionLock: { ...DEFAULT_EXTENSION_LOCK },
     lastSyncedAtMs: 0,
     hostsStatus: "Ready",
     syncError: null,
@@ -180,14 +217,19 @@ function loadState() {
     return {
       platform: CURRENT_PLATFORM,
       session: parsed?.session?.uid && parsed?.session?.refreshToken ? parsed.session : null,
+      localMode: Boolean(parsed?.localMode),
       deviceId:
         typeof parsed?.deviceId === "string" && parsed.deviceId.trim()
           ? parsed.deviceId.trim()
           : buildSafeDocId(`${CURRENT_PLATFORM.code.toLowerCase()}_${os.hostname()}_${crypto.randomUUID()}`, "dev"),
-      profile: parsed?.profile && typeof parsed.profile === "object" ? parsed.profile : null,
+      profile:
+        parsed?.profile && typeof parsed.profile === "object"
+          ? { ...DEFAULT_LOCAL_PROFILE, ...parsed.profile }
+          : { ...DEFAULT_LOCAL_PROFILE },
       webRules: Array.isArray(parsed?.webRules) ? parsed.webRules : [],
       lockedApps: Array.isArray(parsed?.lockedApps) ? parsed.lockedApps : [],
       devices: Array.isArray(parsed?.devices) ? parsed.devices : [],
+      extensionLock: sanitizeExtensionLock(parsed?.extensionLock),
       lastSyncedAtMs: Number(parsed?.lastSyncedAtMs || 0),
       hostsStatus: typeof parsed?.hostsStatus === "string" ? parsed.hostsStatus : "Ready",
       syncError: null,
@@ -217,6 +259,7 @@ function publicState(state = appState) {
   if (!state) return null;
   return {
     platform: state.platform || CURRENT_PLATFORM,
+    localMode: Boolean(state.localMode),
     session: state.session
       ? {
           uid: state.session.uid,
@@ -225,10 +268,11 @@ function publicState(state = appState) {
         }
       : null,
     deviceId: state.deviceId,
-    profile: state.profile || null,
+    profile: state.profile || { ...DEFAULT_LOCAL_PROFILE },
     webRules: Array.isArray(state.webRules) ? state.webRules : [],
     lockedApps: Array.isArray(state.lockedApps) ? state.lockedApps : [],
     devices: Array.isArray(state.devices) ? state.devices : [],
+    extensionLock: sanitizeExtensionLock(state.extensionLock),
     lastSyncedAtMs: state.lastSyncedAtMs || 0,
     hostsStatus: state.hostsStatus || "Ready",
     syncError: state.syncError || null,
@@ -430,177 +474,89 @@ function closeActiveOAuthServer() {
     clearTimeout(activeOAuthTimer);
     activeOAuthTimer = null;
   }
-  if (activeOAuthServer) {
+  if (activeOAuthWindow && !activeOAuthWindow.isDestroyed()) {
     try {
-      activeOAuthServer.close();
+      activeOAuthWindow.close();
     } catch {
       // ignore
     }
-    activeOAuthServer = null;
   }
+  activeOAuthWindow = null;
 }
 
-function listenOnLoopback(server, preferredPort) {
-  return new Promise((resolve, reject) => {
-    const onError = (err) => {
-      if (preferredPort !== 0 && (err.code === "EADDRINUSE" || err.code === "EACCES")) {
-        server.removeListener("error", onError);
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => resolve(server.address().port));
-      } else {
-        reject(err);
-      }
-    };
-    server.once("error", onError);
-    server.listen(preferredPort, "127.0.0.1", () => {
-      server.removeListener("error", onError);
-      resolve(server.address().port);
-    });
-  });
+function resolveStandardBrowserUserAgent() {
+  const chromeVersion = process.versions?.chrome || "134.0.0.0";
+  if (process.platform === "darwin") {
+    return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+  }
+  if (process.platform === "linux") {
+    return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+  }
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
 }
 
-function timingSafeEqualStrings(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
-async function verifyFirebaseIdToken(idToken) {
+async function createFirebaseGoogleAuthUri(authHandlerUri) {
   const res = await fetchWithTimeout(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
+    `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ idToken }),
+      body: JSON.stringify({
+        providerId: "google.com",
+        continueUri: authHandlerUri,
+        authFlowType: "CODE_FLOW",
+        oauthScope: "openid email profile",
+        customParameter: { prompt: "select_account" },
+      }),
     }
   );
   const data = await safeJson(res);
-  const user = Array.isArray(data?.users) ? data.users[0] : null;
-  if (!res.ok || !user?.localId) {
-    throw new Error(data?.error?.message || "Could not verify Google Sign-In token.");
+  if (!res.ok || !data.authUri || !data.sessionId) {
+    throw new Error(data?.error?.message || "Could not start Google Sign-In.");
+  }
+  const parsed = new URL(data.authUri);
+  const host = parsed.hostname.toLowerCase();
+  if (
+    parsed.protocol !== "https:" ||
+    !(host === "accounts.google.com" || host.endsWith(".google.com") || host.endsWith(".firebaseapp.com"))
+  ) {
+    throw new Error("Received an unexpected Google Sign-In URL.");
+  }
+  return { authUri: data.authUri, sessionId: data.sessionId };
+}
+
+async function signInWithFirebaseAuthCallback(requestUri, sessionId) {
+  const res = await fetchWithTimeout(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        requestUri,
+        sessionId,
+        returnIdpCredential: true,
+        returnSecureToken: true,
+      }),
+    }
+  );
+  const data = await safeJson(res);
+  if (!res.ok || !data.localId || !data.idToken || !data.refreshToken) {
+    throw new Error(data?.error?.message || "Firebase Google Sign-In failed");
   }
   return {
-    uid: user.localId,
-    email: user.email || "",
-    displayName: user.displayName || "AmarGuard User",
+    uid: data.localId,
+    email: data.email || "",
+    displayName: data.displayName || data.fullName || "AmarGuard User",
+    idToken: data.idToken,
+    refreshToken: data.refreshToken,
+    expiresAtMs: Date.now() + Number(data.expiresIn || 3600) * 1000 - 60_000,
   };
 }
 
-function buildOAuthBridgeHtml(authNonce) {
-  const logoHtml = LOGO_DATA_URI
-    ? `<img src="${LOGO_DATA_URI}" alt="AmarGuard" style="width:68px;height:68px;border-radius:18px;margin-bottom:14px;box-shadow:0 8px 24px rgba(0,0,0,0.45);" />`
-    : "";
-  const safeFirebaseConfig = JSON.stringify({
-    apiKey: SERVER_CONFIG.apiKey,
-    authDomain: `${SERVER_CONFIG.projectId}.firebaseapp.com`,
-    projectId: SERVER_CONFIG.projectId,
-  }).replace(/</g, "\\u003c");
-  const safeNonce = JSON.stringify(authNonce).replace(/</g, "\\u003c");
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <title>AmarGuard — Sign in with Google</title>
-  <style>
-    body { margin:0; min-height:100vh; display:grid; place-items:center; background:radial-gradient(circle at top, #2a1810, #130d0a 65%); color:#fff7f2; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
-    .card { width:min(420px, 90vw); text-align:center; background:#1b130e; border:1px solid #3a291f; border-radius:22px; padding:32px 26px; box-shadow:0 20px 50px rgba(0,0,0,0.5); }
-    h2 { margin:0 0 8px; font-size:21px; }
-    p { margin:0 0 20px; color:#b59a8a; font-size:14px; line-height:1.5; }
-    button { width:100%; border:none; border-radius:12px; padding:13px 18px; font-size:15px; font-weight:700; cursor:pointer; background:#e86a33; color:#fff; transition:filter 0.15s ease; }
-    button:hover { filter:brightness(1.08); }
-    button:disabled { opacity:0.65; cursor:default; }
-    .error { color:#f87171; font-size:13px; margin-top:12px; min-height:18px; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    ${logoHtml}
-    <h2 id="title">Sign in to AmarGuard</h2>
-    <p id="msg">Use the same Google account as your AmarGuard Android app and Chrome Extension to sync your shield rules.</p>
-    <button id="googleBtn" type="button">Continue with Google</button>
-    <div id="err" class="error"></div>
-  </div>
-  <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
-    import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
-
-    const firebaseConfig = ${safeFirebaseConfig};
-    const nonce = ${safeNonce};
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: "select_account" });
-
-    const btn = document.getElementById("googleBtn");
-    const titleEl = document.getElementById("title");
-    const msgEl = document.getElementById("msg");
-    const errEl = document.getElementById("err");
-
-    async function completeWithUser(user) {
-      btn.disabled = true;
-      btn.textContent = "Connecting to AmarGuard...";
-      errEl.textContent = "";
-      const idToken = await user.getIdToken(true);
-      const refreshToken = user.refreshToken || "";
-      const res = await fetch("/complete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nonce, idToken, refreshToken }),
-      });
-      const text = await res.text();
-      if (!res.ok) {
-        throw new Error(text || "Could not finish connecting to AmarGuard.");
-      }
-      titleEl.textContent = "Signed in to AmarGuard!";
-      msgEl.textContent = "You can close this browser tab and return to the AmarGuard desktop app.";
-      btn.style.display = "none";
-    }
-
-    // Complete automatically if returning from a redirect fallback
-    getRedirectResult(auth)
-      .then((result) => {
-        if (result && result.user) {
-          return completeWithUser(result.user);
-        }
-      })
-      .catch((e) => {
-        errEl.textContent = e?.message || "Google Sign-In failed. Please try again.";
-        btn.disabled = false;
-        btn.textContent = "Continue with Google";
-      });
-
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      btn.textContent = "Waiting for Google...";
-      errEl.textContent = "";
-      try {
-        const result = await signInWithPopup(auth, provider);
-        await completeWithUser(result.user);
-      } catch (e) {
-        if (e?.code === "auth/popup-blocked") {
-          btn.textContent = "Redirecting to Google...";
-          await signInWithRedirect(auth, provider);
-          return;
-        }
-        errEl.textContent =
-          e?.code === "auth/popup-closed-by-user"
-            ? "Sign-in window was closed. Click below to try again."
-            : (e?.message || "Google Sign-In failed. Please try again.");
-        btn.disabled = false;
-        btn.textContent = "Continue with Google";
-      }
-    });
-  </script>
-</body>
-</html>`;
-}
-
 /**
- * Interactive Google Sign-In via a loopback localhost Firebase Auth bridge page.
- * Uses Firebase's pre-authorized auth handler (https://<projectId>.firebaseapp.com/__/auth/handler)
- * in the user's real browser, avoiding both redirect_uri_mismatch and embedded-browser OAuth blocks.
+ * Interactive Google Sign-In using Firebase Identity Toolkit (accounts:createAuthUri + signInWithIdp)
+ * with Firebase's authorized handler URI (https://<projectId>.firebaseapp.com/__/auth/handler).
+ * Does not require localhost in Firebase Authorized Domains and prevents redirect_uri_mismatch.
  */
 async function startGoogleSignIn() {
   closeActiveOAuthServer();
@@ -609,10 +565,13 @@ async function startGoogleSignIn() {
     throw new Error("AmarGuard cloud sign-in configuration is unavailable.");
   }
 
-  const authNonce = crypto.randomBytes(32).toString("hex");
+  const authHandlerUri = `https://${SERVER_CONFIG.projectId}.firebaseapp.com/__/auth/handler`;
+  const { authUri, sessionId } = await createFirebaseGoogleAuthUri(authHandlerUri);
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let handlingCallback = false;
+
     const finish = (err, value) => {
       if (settled) return;
       settled = true;
@@ -621,103 +580,111 @@ async function startGoogleSignIn() {
       else resolve(value);
     };
 
-    const server = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url || "/", "http://localhost");
+    const authWin = new BrowserWindow({
+      width: 520,
+      height: 680,
+      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+      modal: false,
+      autoHideMenuBar: true,
+      title: "Sign in with Google — AmarGuard",
+      icon: path.join(__dirname, "assets", "icon.png"),
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        partition: "persist:amarguard-auth",
+      },
+    });
+    activeOAuthWindow = authWin;
 
-      if (reqUrl.pathname === "/auth" && req.method === "GET") {
-        const suppliedNonce = reqUrl.searchParams.get("nonce") || "";
-        if (!timingSafeEqualStrings(suppliedNonce, authNonce)) {
-          res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-          res.end("Invalid sign-in session. Please click Sign in with Google in AmarGuard again.");
-          return;
+    const handleCallbackUrl = async (candidateUrl) => {
+      if (handlingCallback || settled) return false;
+      if (!candidateUrl || !candidateUrl.startsWith(authHandlerUri)) return false;
+      const hasParams =
+        candidateUrl.includes("code=") ||
+        candidateUrl.includes("error=") ||
+        candidateUrl.includes("state=");
+      if (!hasParams) return false;
+
+      handlingCallback = true;
+      try {
+        const parsed = new URL(candidateUrl);
+        const fragmentParams = new URLSearchParams(parsed.hash.slice(1));
+        const oauthError = parsed.searchParams.get("error") || fragmentParams.get("error");
+        if (oauthError) {
+          const reason =
+            oauthError === "access_denied"
+              ? "Google Sign-In was cancelled."
+              : `Google Sign-In error: ${oauthError}`;
+          finish(new Error(reason));
+          return true;
         }
-        res.writeHead(200, {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-        });
-        res.end(buildOAuthBridgeHtml(authNonce));
-        return;
+
+        const session = await signInWithFirebaseAuthCallback(candidateUrl, sessionId);
+        appState.session = session;
+        appState.localMode = false;
+        appState.syncError = null;
+        saveState(appState);
+
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+
+        try {
+          await syncFromCloud();
+        } catch (syncErr) {
+          appState.syncError = syncErr?.message || "Signed in, waiting for cloud sync.";
+          broadcastState();
+        }
+        finish(null, appState.session);
+      } catch (err) {
+        finish(new Error(err?.message || "Google Sign-In failed. Please try again."));
       }
+      return true;
+    };
 
-      if (reqUrl.pathname === "/complete" && req.method === "POST") {
-        let body = "";
-        req.on("data", (chunk) => {
-          body += chunk;
-          if (body.length > 32_768) req.destroy();
-        });
-        req.on("end", async () => {
-          try {
-            const payload = JSON.parse(body || "{}");
-            if (!timingSafeEqualStrings(payload.nonce, authNonce)) {
-              res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-              res.end("Invalid sign-in session.");
-              return;
-            }
-            const idToken = typeof payload.idToken === "string" ? payload.idToken.trim() : "";
-            const refreshToken = typeof payload.refreshToken === "string" ? payload.refreshToken.trim() : "";
-            if (!idToken || !refreshToken) {
-              throw new Error("Missing Firebase authentication tokens. Please try again.");
-            }
-
-            // Independently verify the Firebase ID token and read authoritative account info
-            const verifiedUser = await verifyFirebaseIdToken(idToken);
-
-            appState.session = {
-              uid: verifiedUser.uid,
-              email: verifiedUser.email,
-              displayName: verifiedUser.displayName,
-              idToken,
-              refreshToken,
-              expiresAtMs: Date.now() + 55 * 60 * 1000,
-            };
-            appState.syncError = null;
-            saveState(appState);
-
-            res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-            res.end("OK");
-
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              if (mainWindow.isMinimized()) mainWindow.restore();
-              mainWindow.show();
-              mainWindow.focus();
-            }
-
-            try {
-              await syncFromCloud();
-            } catch (syncErr) {
-              appState.syncError = syncErr?.message || "Signed in, waiting for cloud sync.";
-              broadcastState();
-            }
-            finish(null, appState.session);
-          } catch (err) {
-            const msg = err?.message || "Google Sign-In failed.";
-            if (!res.headersSent) {
-              res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
-              res.end(msg);
-            }
-            finish(new Error(msg));
-          }
-        });
-        return;
+    authWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (url && /^https:\/\//i.test(url)) {
+        authWin.loadURL(url, { userAgent: resolveStandardBrowserUserAgent() }).catch(() => {});
       }
-
-      res.writeHead(404);
-      res.end();
+      return { action: "deny" };
     });
 
-    activeOAuthServer = server;
+    authWin.webContents.on("will-redirect", (event, nextUrl) => {
+      if (nextUrl && nextUrl.startsWith(authHandlerUri)) {
+        event.preventDefault();
+        handleCallbackUrl(nextUrl);
+      }
+    });
+
+    authWin.webContents.on("will-navigate", (event, nextUrl) => {
+      if (nextUrl && nextUrl.startsWith(authHandlerUri)) {
+        event.preventDefault();
+        handleCallbackUrl(nextUrl);
+      }
+    });
+
+    authWin.webContents.on("did-navigate", (_event, nextUrl) => {
+      if (nextUrl && nextUrl.startsWith(authHandlerUri)) {
+        handleCallbackUrl(nextUrl);
+      }
+    });
+
+    authWin.on("closed", () => {
+      if (!settled && !handlingCallback) {
+        finish(new Error("Google Sign-In was cancelled."));
+      }
+    });
+
     activeOAuthTimer = setTimeout(() => {
-      finish(new Error("Sign-in timed out in browser. Please click Sign in with Google again."));
+      finish(new Error("Sign-in timed out. Please click Sign in with Google again."));
     }, OAUTH_TIMEOUT_MS);
 
-    listenOnLoopback(server, PREFERRED_OAUTH_PORT)
-      .then((port) => {
-        const bridgeUrl = `http://localhost:${port}/auth?nonce=${encodeURIComponent(authNonce)}`;
-        return shell.openExternal(bridgeUrl);
-      })
-      .catch((err) => {
-        finish(new Error(`Unable to open browser for Google Sign-In: ${err?.message || err}`));
-      });
+    authWin.loadURL(authUri, { userAgent: resolveStandardBrowserUserAgent() }).catch((err) => {
+      finish(new Error(`Unable to load Google Sign-In: ${err?.message || err}`));
+    });
   });
 }
 
@@ -769,7 +736,7 @@ function applySystemHostsBlocklist(shieldEnabled, webRules) {
 }
 
 function enforceDesktopProcessLocks() {
-  if (!appState?.session?.uid) return;
+  if (!appState?.session?.uid && !appState?.localMode) return;
   const shieldOn = appState?.profile?.shieldEnabled !== false;
   if (!shieldOn) return;
   const now = Date.now();
@@ -803,6 +770,123 @@ function enforceDesktopProcessLocks() {
         execFile("pkill", ["-9", "-ix", procName], () => {});
       }
     });
+  }
+}
+
+function execFileAsync(file, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, options, (err, stdout, stderr) => {
+      if (err) {
+        const detail = String(stderr || stdout || err.message || "").trim();
+        reject(new Error(detail || err.message));
+        return;
+      }
+      resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
+    });
+  });
+}
+
+async function applyChromeExtensionPolicy(extensionId) {
+  if (!SAFE_CHROME_EXT_ID_REGEX.test(extensionId)) {
+    throw new Error("Enter a valid 32-character Chrome Extension ID (letters a-p).");
+  }
+
+  if (process.platform === "win32") {
+    const key = `HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionSettings\\${extensionId}`;
+    try {
+      await execFileAsync(
+        "reg.exe",
+        ["add", key, "/v", "installation_mode", "/t", "REG_SZ", "/d", "force_installed", "/f"],
+        { windowsHide: true }
+      );
+      await execFileAsync(
+        "reg.exe",
+        ["add", key, "/v", "update_url", "/t", "REG_SZ", "/d", CHROME_EXT_UPDATE_URL, "/f"],
+        { windowsHide: true }
+      );
+      return "OS Chrome Managed Policy active (Windows Registry). Restart Chrome to enforce.";
+    } catch {
+      return "Timer lock active — run AmarGuard as Administrator to apply Windows Chrome Managed Policy.";
+    }
+  }
+
+  if (process.platform === "darwin") {
+    const plistPath = "/Library/Managed Preferences/com.google.Chrome.plist";
+    const buddy = "/usr/libexec/PlistBuddy";
+    try {
+      await execFileAsync(buddy, ["-c", `Delete :ExtensionSettings:${extensionId}`, plistPath]).catch(() => {});
+      await execFileAsync(buddy, ["-c", "Add :ExtensionSettings dict", plistPath]).catch(() => {});
+      await execFileAsync(buddy, ["-c", `Add :ExtensionSettings:${extensionId} dict`, plistPath]);
+      await execFileAsync(buddy, [
+        "-c",
+        `Add :ExtensionSettings:${extensionId}:installation_mode string force_installed`,
+        plistPath,
+      ]);
+      await execFileAsync(buddy, [
+        "-c",
+        `Add :ExtensionSettings:${extensionId}:update_url string ${CHROME_EXT_UPDATE_URL}`,
+        plistPath,
+      ]);
+      return "OS Chrome Managed Policy active (macOS Managed Preferences). Restart Chrome to enforce.";
+    } catch {
+      return "Timer lock active — run AmarGuard with admin privileges to write macOS Chrome Managed Policy.";
+    }
+  }
+
+  // Linux managed Chrome policy file
+  const policyDir = "/etc/opt/chrome/policies/managed";
+  const policyFile = path.join(policyDir, "amarguard_extension_lock.json");
+  try {
+    fs.mkdirSync(policyDir, { recursive: true });
+    const policyPayload = {
+      ExtensionSettings: {
+        [extensionId]: {
+          installation_mode: "force_installed",
+          update_url: CHROME_EXT_UPDATE_URL,
+        },
+      },
+    };
+    fs.writeFileSync(policyFile, JSON.stringify(policyPayload, null, 2), { encoding: "utf8", mode: 0o644 });
+    return "OS Chrome Managed Policy active (/etc/opt/chrome/policies/managed). Restart Chrome to enforce.";
+  } catch {
+    return "Timer lock active — run AmarGuard with sudo/root privileges to write Linux Chrome Managed Policy.";
+  }
+}
+
+async function removeChromeExtensionPolicy(extensionId) {
+  if (!SAFE_CHROME_EXT_ID_REGEX.test(extensionId)) {
+    return "Extension uninstall approved.";
+  }
+
+  if (process.platform === "win32") {
+    const key = `HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionSettings\\${extensionId}`;
+    try {
+      await execFileAsync("reg.exe", ["delete", key, "/f"], { windowsHide: true });
+      return "Uninstall approved — Windows Chrome policy removed. Restart Chrome to remove extension.";
+    } catch {
+      return "Uninstall approved. If policy was set as Administrator, run as Administrator once to clear Windows Registry policy.";
+    }
+  }
+
+  if (process.platform === "darwin") {
+    const plistPath = "/Library/Managed Preferences/com.google.Chrome.plist";
+    const buddy = "/usr/libexec/PlistBuddy";
+    try {
+      await execFileAsync(buddy, ["-c", `Delete :ExtensionSettings:${extensionId}`, plistPath]);
+      return "Uninstall approved — macOS Chrome policy removed. Restart Chrome to remove extension.";
+    } catch {
+      return "Uninstall approved. Run with admin privileges if macOS Chrome Managed Policy is still present.";
+    }
+  }
+
+  const policyFile = "/etc/opt/chrome/policies/managed/amarguard_extension_lock.json";
+  try {
+    if (fs.existsSync(policyFile)) {
+      fs.unlinkSync(policyFile);
+    }
+    return "Uninstall approved — Linux Chrome policy removed. Restart Chrome to remove extension.";
+  } catch {
+    return "Uninstall approved. Remove /etc/opt/chrome/policies/managed/amarguard_extension_lock.json with sudo if needed.";
   }
 }
 
@@ -997,15 +1081,35 @@ safeHandle("amarguard:signIn", async () => {
   return appState;
 });
 
+safeHandle("amarguard:skipSignIn", () => {
+  closeActiveOAuthServer();
+  appState.localMode = true;
+  appState.profile = { ...DEFAULT_LOCAL_PROFILE, ...(appState.profile || {}) };
+  appState.syncError = null;
+  applySystemHostsBlocklist(appState.profile.shieldEnabled !== false, appState.webRules || []);
+  saveState(appState);
+  broadcastState();
+  return appState;
+});
+
+safeHandle("amarguard:openSignIn", () => {
+  appState.localMode = false;
+  appState.syncError = null;
+  saveState(appState);
+  broadcastState();
+  return appState;
+});
+
 safeHandle("amarguard:signOut", () => {
   closeActiveOAuthServer();
+  appState.localMode = false;
   clearLocalSession(null);
   return appState;
 });
 
 safeHandle("amarguard:syncNow", async () => {
   if (!appState?.session?.uid) {
-    throw new Error("Sign in with Google first.");
+    throw new Error("Sign in with Google first to sync across devices.");
   }
   return syncFromCloud();
 });
@@ -1023,7 +1127,14 @@ safeHandle("amarguard:toggleField", async (_evt, field, value) => {
     throw new Error("Unsupported protection setting.");
   }
   const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
+  if (!session) {
+    if (!appState.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    appState.profile = { ...DEFAULT_LOCAL_PROFILE, ...(appState.profile || {}), [field]: Boolean(value) };
+    applySystemHostsBlocklist(appState.profile.shieldEnabled !== false, appState.webRules || []);
+    saveState(appState);
+    broadcastState();
+    return appState;
+  }
   await fsCommit(
     session.idToken,
     `users/${session.uid}`,
@@ -1038,8 +1149,6 @@ safeHandle("amarguard:toggleField", async (_evt, field, value) => {
 });
 
 safeHandle("amarguard:addWebRule", async (_evt, patternInput, ruleType = "DOMAIN") => {
-  const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
   const normalizedType = ["DOMAIN", "KEYWORD", "IP_ADDRESS"].includes(String(ruleType).toUpperCase())
     ? String(ruleType).toUpperCase()
     : "DOMAIN";
@@ -1058,6 +1167,27 @@ safeHandle("amarguard:addWebRule", async (_evt, patternInput, ruleType = "DOMAIN
     throw new Error("Enter a valid domain name (letters, numbers, dots, and hyphens only).");
   }
   const docId = buildSafeDocId(`${normalizedType}_${pattern}`, "rule");
+
+  const session = await ensureValidSession();
+  if (!session) {
+    if (!appState.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    const nextRules = (appState.webRules || []).filter((r) => r._docId !== docId);
+    nextRules.unshift({
+      _docId: docId,
+      pattern,
+      ruleType: normalizedType,
+      category: CURRENT_PLATFORM.label,
+      enabled: true,
+      lockedUntilMs: 0,
+      createdAtMs: Date.now(),
+    });
+    appState.webRules = nextRules;
+    applySystemHostsBlocklist(appState.profile?.shieldEnabled !== false, appState.webRules);
+    saveState(appState);
+    broadcastState();
+    return appState;
+  }
+
   const docPath = `users/${session.uid}/web_rules/${docId}`;
   const existing = await fsGet(session.idToken, docPath);
   if (existing) {
@@ -1087,17 +1217,21 @@ safeHandle("amarguard:addWebRule", async (_evt, patternInput, ruleType = "DOMAIN
 });
 
 safeHandle("amarguard:deleteWebRule", async (_evt, docId) => {
-  const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
   if (!docId || typeof docId !== "string") throw new Error("Invalid rule ID.");
+  const session = await ensureValidSession();
+  if (!session) {
+    if (!appState.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    appState.webRules = (appState.webRules || []).filter((r) => r._docId !== docId);
+    applySystemHostsBlocklist(appState.profile?.shieldEnabled !== false, appState.webRules);
+    saveState(appState);
+    broadcastState();
+    return appState;
+  }
   await fsDelete(session.idToken, `users/${session.uid}/web_rules/${docId}`);
   return syncFromCloud();
 });
 
 safeHandle("amarguard:lockDesktopApp", async (_evt, procInput, appNameInput) => {
-  const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
-
   let identifier = String(procInput || "").trim();
   if (process.platform === "win32") {
     const lower = identifier.toLowerCase();
@@ -1114,6 +1248,29 @@ safeHandle("amarguard:lockDesktopApp", async (_evt, procInput, appNameInput) => 
 
   const appName = String(appNameInput || identifier.replace(/\.exe$/i, "")).trim().slice(0, 120);
   const docId = buildSafeDocId(`${CURRENT_PLATFORM.code}_${identifier}`, "app");
+
+  const session = await ensureValidSession();
+  if (!session) {
+    if (!appState.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    const nextLocked = (appState.lockedApps || []).filter((a) => a._docId !== docId);
+    nextLocked.unshift({
+      _docId: docId,
+      platform: CURRENT_PLATFORM.code,
+      appIdentifier: identifier,
+      appName,
+      locked: true,
+      lockedUntilMs: 0,
+      strictLocked: true,
+      blockReinstall: false,
+      unlockCooldownMinutes: 0,
+      createdAtMs: Date.now(),
+    });
+    appState.lockedApps = nextLocked;
+    saveState(appState);
+    broadcastState();
+    return appState;
+  }
+
   const docPath = `users/${session.uid}/locked_apps/${docId}`;
   const existing = await fsGet(session.idToken, docPath);
   if (existing) {
@@ -1153,9 +1310,100 @@ safeHandle("amarguard:lockDesktopApp", async (_evt, procInput, appNameInput) => 
 });
 
 safeHandle("amarguard:unlockDesktopApp", async (_evt, docId) => {
-  const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
   if (!docId || typeof docId !== "string") throw new Error("Invalid app lock ID.");
+  const session = await ensureValidSession();
+  if (!session) {
+    if (!appState.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    appState.lockedApps = (appState.lockedApps || []).filter((a) => a._docId !== docId);
+    saveState(appState);
+    broadcastState();
+    return appState;
+  }
   await fsDelete(session.idToken, `users/${session.uid}/locked_apps/${docId}`);
   return syncFromCloud();
 });
+
+safeHandle("amarguard:lockExtension", async (_evt, extensionIdInput, cooldownMinutesInput) => {
+  const extId = String(extensionIdInput || "").trim().toLowerCase();
+  if (!SAFE_CHROME_EXT_ID_REGEX.test(extId)) {
+    throw new Error("Enter the 32-character Chrome Extension ID shown inside the AmarGuard extension popup.");
+  }
+  const mins = ALLOWED_EXT_COOLDOWNS.has(Number(cooldownMinutesInput))
+    ? Number(cooldownMinutesInput)
+    : 15;
+  const current = sanitizeExtensionLock(appState.extensionLock);
+  if (current.enabled && mins < current.cooldownMinutes) {
+    throw new Error("Cannot shorten the uninstall timer while extension lock is active.");
+  }
+  const policyStatus = await applyChromeExtensionPolicy(extId);
+  appState.extensionLock = {
+    enabled: true,
+    extensionId: extId,
+    cooldownMinutes: mins,
+    unlockRequestedAtMs: 0,
+    unlockReadyAtMs: 0,
+    policyStatus,
+  };
+  saveState(appState);
+  broadcastState();
+  return appState;
+});
+
+safeHandle("amarguard:requestExtensionUnlock", () => {
+  const current = sanitizeExtensionLock(appState.extensionLock);
+  if (!current.enabled) {
+    throw new Error("Chrome extension uninstall lock is not active.");
+  }
+  const now = Date.now();
+  if (current.unlockReadyAtMs > now) {
+    return appState;
+  }
+  const durationMs = current.cooldownMinutes * 60 * 1000;
+  appState.extensionLock = {
+    ...current,
+    unlockRequestedAtMs: now,
+    unlockReadyAtMs: now + durationMs,
+  };
+  saveState(appState);
+  broadcastState();
+  return appState;
+});
+
+safeHandle("amarguard:cancelExtensionUnlock", () => {
+  const current = sanitizeExtensionLock(appState.extensionLock);
+  appState.extensionLock = {
+    ...current,
+    unlockRequestedAtMs: 0,
+    unlockReadyAtMs: 0,
+  };
+  saveState(appState);
+  broadcastState();
+  return appState;
+});
+
+safeHandle("amarguard:approveExtensionUninstall", async () => {
+  const current = sanitizeExtensionLock(appState.extensionLock);
+  if (!current.enabled) {
+    return appState;
+  }
+  const now = Date.now();
+  if (!current.unlockReadyAtMs || now < current.unlockReadyAtMs) {
+    const minsLeft = current.unlockReadyAtMs
+      ? Math.max(1, Math.ceil((current.unlockReadyAtMs - now) / 60000))
+      : current.cooldownMinutes;
+    throw new Error(`Uninstall cannot be approved yet. Wait ${minsLeft} min for the timer to finish.`);
+  }
+  const policyStatus = await removeChromeExtensionPolicy(current.extensionId);
+  appState.extensionLock = {
+    enabled: false,
+    extensionId: current.extensionId,
+    cooldownMinutes: current.cooldownMinutes,
+    unlockRequestedAtMs: 0,
+    unlockReadyAtMs: 0,
+    policyStatus,
+  };
+  saveState(appState);
+  broadcastState();
+  return appState;
+});
+

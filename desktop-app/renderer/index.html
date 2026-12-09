@@ -18,6 +18,7 @@
         </div>
         <div class="top-actions">
           <span id="shieldPill" class="pill">OFFLINE</span>
+          <button id="headerSignInBtn" class="btn primary hidden">Sign in with Google</button>
           <button id="syncNowBtn" class="btn secondary hidden">Sync Now</button>
           <button id="signOutBtn" class="btn danger hidden">Sign Out</button>
         </div>
@@ -33,6 +34,7 @@
         </p>
         <div class="btn-row auth-actions">
           <button id="signInBtn" class="btn primary full">Sign in with Google</button>
+          <button id="skipSignInBtn" class="btn secondary full">Skip &amp; Use Locally (Offline Mode)</button>
         </div>
         <p id="authError" class="error hidden"></p>
       </section>
@@ -69,6 +71,31 @@
           </div>
           <p id="webRuleError" class="error hidden"></p>
           <ul id="webRulesList" class="item-list"></ul>
+        </section>
+
+        <section class="card">
+          <h3>Chrome Extension Uninstall Lock</h3>
+          <p class="muted small">
+            Lock the AmarGuard Chrome Extension with an OS Managed Policy so it cannot be removed or disabled until your approval timer finishes and you approve uninstall here.
+          </p>
+          <div class="inline-form">
+            <input id="extIdInput" type="text" placeholder="32-char Chrome Extension ID (from extension popup)" />
+            <select id="extCooldownSelect" class="select-input">
+              <option value="15">15 min</option>
+              <option value="60">1 hour</option>
+              <option value="360">6 hours</option>
+              <option value="1440">24 hours</option>
+            </select>
+          </div>
+          <p id="extLockStatus" class="muted small"></p>
+          <p id="extPolicyStatus" class="muted small"></p>
+          <p id="extLockError" class="error hidden"></p>
+          <div class="btn-row">
+            <button id="lockExtBtn" class="btn primary">Lock Extension</button>
+            <button id="requestExtUnlockBtn" class="btn secondary hidden">Request Uninstall</button>
+            <button id="approveExtUninstallBtn" class="btn danger hidden">Approve Uninstall</button>
+            <button id="cancelExtUnlockBtn" class="btn secondary hidden">Cancel Timer</button>
+          </div>
         </section>
 
         <section class="card">

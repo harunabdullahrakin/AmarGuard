@@ -57,14 +57,29 @@
     <div class="card">
       <img src="icons/icon128.png" alt="AmarGuard" class="logo-img" />
       <h1>Protected by AmarGuard</h1>
-      <p>This page is blocked by your synced multi-device focus shield. Stay locked in on what matters.</p>
+      <p id="subtitle">This page is blocked by your synced multi-device focus shield. Stay locked in on what matters.</p>
       <div id="reason" class="reason">Focus Shield Active</div>
     </div>
     <script>
       const params = new URLSearchParams(window.location.search);
       const reason = params.get("reason");
+      const unlockReadyAtMs = Number(params.get("unlockReadyAtMs") || 0);
       if (reason) {
         document.getElementById("reason").textContent = "Blocked: " + reason;
+      }
+      if (reason && reason.toLowerCase().includes("uninstall protection")) {
+        const sub = document.getElementById("subtitle");
+        const remainingMs = unlockReadyAtMs - Date.now();
+        if (unlockReadyAtMs > 0 && remainingMs > 0) {
+          const mins = Math.ceil(remainingMs / 60000);
+          sub.textContent =
+            "Extension removal is locked until your approval timer finishes (~" +
+            mins +
+            " min remaining). Open the AmarGuard extension popup once the timer ends to approve uninstall.";
+        } else {
+          sub.textContent =
+            "Extension removal is locked by AmarGuard Anti-Tamper. Open the AmarGuard extension popup to request uninstall and wait for the approval timer.";
+        }
       }
     </script>
   </body>

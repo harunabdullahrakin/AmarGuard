@@ -184,17 +184,40 @@ private fun SelfGuardAuthGate(
     requestedWidgetTab: String?,
     onConsumeWidgetTab: () -> Unit
 ) {
-    val firebaseAuth = remember { runCatching { Firebase.auth }.getOrNull() }
-    if (firebaseAuth == null) {
-        AuthScreen(onAuthSuccess = {})
-        return
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences("selfguard_cloud_device", android.content.Context.MODE_PRIVATE)
     }
-    val currentUser by firebaseAuth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = firebaseAuth.currentUser)
+    val skippedCloudAuth = remember {
+        mutableStateOf(prefs.getBoolean("skip_cloud_auth", false))
+    }
+    val setSkippedCloudAuth: (Boolean) -> Unit = { skip ->
+        prefs.edit().putBoolean("skip_cloud_auth", skip).apply()
+        skippedCloudAuth.value = skip
+    }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = {})
+    val firebaseAuth = remember { runCatching { Firebase.auth }.getOrNull() }
+    val currentUserState = if (firebaseAuth != null) {
+        firebaseAuth.authStateFlow()
+            .collectAsStateWithLifecycle(initialValue = firebaseAuth.currentUser)
+    } else {
+        remember { mutableStateOf(null) }
+    }
+    val user = currentUserState.value
+
+    if (user == null && !skippedCloudAuth.value) {
+        AuthScreen(
+            onAuthSuccess = { setSkippedCloudAuth(false) },
+            onSkipSignIn = { setSkippedCloudAuth(true) }
+        )
+    } else if (user == null) {
+        SelfGuardAppShell(
+            viewModel = guardViewModel,
+            cloudSyncViewModel = null,
+            requestedWidgetTab = requestedWidgetTab,
+            onConsumeWidgetTab = onConsumeWidgetTab,
+            onRequestCloudSignIn = { setSkippedCloudAuth(false) }
+        )
     } else {
         val uid = user.uid
         val accountInfo = remember(uid, user.displayName, user.email, user.photoUrl) {
@@ -227,7 +250,8 @@ private fun SelfGuardAuthGate(
                 viewModel = guardViewModel,
                 cloudSyncViewModel = cloudSyncViewModel,
                 requestedWidgetTab = requestedWidgetTab,
-                onConsumeWidgetTab = onConsumeWidgetTab
+                onConsumeWidgetTab = onConsumeWidgetTab,
+                onRequestCloudSignIn = { setSkippedCloudAuth(false) }
             )
         }
     }
@@ -237,9 +261,10 @@ private fun SelfGuardAuthGate(
 @Composable
 private fun SelfGuardAppShell(
     viewModel: GuardViewModel,
-    cloudSyncViewModel: CloudSyncViewModel,
+    cloudSyncViewModel: CloudSyncViewModel?,
     requestedWidgetTab: String?,
-    onConsumeWidgetTab: () -> Unit
+    onConsumeWidgetTab: () -> Unit,
+    onRequestCloudSignIn: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -248,10 +273,26 @@ private fun SelfGuardAppShell(
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val cloudSyncStatus by cloudSyncViewModel.syncStatus.collectAsStateWithLifecycle()
-    val devicesState by cloudSyncViewModel.devicesState.collectAsStateWithLifecycle()
-    val cloudLockedAppsState by cloudSyncViewModel.cloudLockedAppsState.collectAsStateWithLifecycle()
-    val cloudEventsState by cloudSyncViewModel.cloudEventsState.collectAsStateWithLifecycle()
+    val cloudSyncStatus = if (cloudSyncViewModel != null) {
+        cloudSyncViewModel.syncStatus.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val devicesState = if (cloudSyncViewModel != null) {
+        cloudSyncViewModel.devicesState.collectAsStateWithLifecycle().value
+    } else {
+        CloudUiState.Loading
+    }
+    val cloudLockedAppsState = if (cloudSyncViewModel != null) {
+        cloudSyncViewModel.cloudLockedAppsState.collectAsStateWithLifecycle().value
+    } else {
+        CloudUiState.Loading
+    }
+    val cloudEventsState = if (cloudSyncViewModel != null) {
+        cloudSyncViewModel.cloudEventsState.collectAsStateWithLifecycle().value
+    } else {
+        CloudUiState.Loading
+    }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_SHIELD
     val pendingChallenge = remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
@@ -337,7 +378,7 @@ private fun SelfGuardAppShell(
     }
 
     LaunchedEffect(cloudSyncViewModel) {
-        cloudSyncViewModel.syncMessages.collect { message ->
+        cloudSyncViewModel?.syncMessages?.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
     }
@@ -507,19 +548,23 @@ private fun SelfGuardAppShell(
                         if (currentRoute != ROUTE_DEVICES) {
                             IconButton(
                                 onClick = {
-                                    navController.navigate(ROUTE_DEVICES) {
-                                        launchSingleTop = true
+                                    if (cloudSyncViewModel == null) {
+                                        onRequestCloudSignIn()
+                                    } else {
+                                        navController.navigate(ROUTE_DEVICES) {
+                                            launchSingleTop = true
+                                        }
                                     }
                                 },
                                 modifier = Modifier.testTag("open_devices_sync_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.CloudSync,
-                                    contentDescription = "Multi-Device Sync",
-                                    tint = if (cloudSyncStatus.errorMessage == null) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.error
+                                    contentDescription = if (cloudSyncViewModel == null) "Sign in to Sync" else "Multi-Device Sync",
+                                    tint = when {
+                                        cloudSyncViewModel == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        cloudSyncStatus?.errorMessage == null -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.error
                                     }
                                 )
                             }
@@ -764,11 +809,15 @@ private fun SelfGuardAppShell(
                             val deviceCount = (devicesState as? CloudUiState.Success)?.data?.size ?: 1
                             SettingsScreen(
                                 uiState = uiState,
-                                cloudAccount = cloudSyncViewModel.accountInfo,
+                                cloudAccount = cloudSyncViewModel?.accountInfo,
                                 cloudSyncStatus = cloudSyncStatus,
                                 linkedDeviceCount = deviceCount,
                                 onOpenDevicesSync = {
-                                    navController.navigate(ROUTE_DEVICES) { launchSingleTop = true }
+                                    if (cloudSyncViewModel == null) {
+                                        onRequestCloudSignIn()
+                                    } else {
+                                        navController.navigate(ROUTE_DEVICES) { launchSingleTop = true }
+                                    }
                                 },
                                 onToggleDarkMode = { viewModel.toggleTheme() },
                                 onSelectThemeColor = { color -> viewModel.setThemeColor(color) },
@@ -838,34 +887,43 @@ private fun SelfGuardAppShell(
                         }
 
                         composable(ROUTE_DEVICES) {
-                            DevicesSyncScreen(
-                                account = cloudSyncViewModel.accountInfo,
-                                syncStatus = cloudSyncStatus,
-                                devicesState = devicesState,
-                                lockedAppsState = cloudLockedAppsState,
-                                eventsState = cloudEventsState,
-                                onSyncNow = { cloudSyncViewModel.syncNow() },
-                                onSignOut = {
-                                    signOutFromGoogle(
-                                        credentialManager = credentialManager,
-                                        scope = coroutineScope,
-                                        beforeFirebaseSignOut = {
-                                            cloudSyncViewModel.stopSync()
+                            val activeCloudVm = cloudSyncViewModel
+                            val activeSyncStatus = cloudSyncStatus
+                            if (activeCloudVm == null || activeSyncStatus == null) {
+                                AuthScreen(
+                                    onAuthSuccess = { navController.popBackStack() },
+                                    onSkipSignIn = { navController.popBackStack() }
+                                )
+                            } else {
+                                DevicesSyncScreen(
+                                    account = activeCloudVm.accountInfo,
+                                    syncStatus = activeSyncStatus,
+                                    devicesState = devicesState,
+                                    lockedAppsState = cloudLockedAppsState,
+                                    eventsState = cloudEventsState,
+                                    onSyncNow = { activeCloudVm.syncNow() },
+                                    onSignOut = {
+                                        signOutFromGoogle(
+                                            credentialManager = credentialManager,
+                                            scope = coroutineScope,
+                                            beforeFirebaseSignOut = {
+                                                activeCloudVm.stopSync()
+                                            }
+                                        )
+                                    },
+                                    onRemoveDevice = { device ->
+                                        activeCloudVm.removeLinkedDevice(device)
+                                    },
+                                    onLockDesktopApp = { platform, processName, label, durationMs ->
+                                        activeCloudVm.lockDesktopApp(platform, processName, label, durationMs)
+                                    },
+                                    onUnlockDesktopApp = { platform, processName, label ->
+                                        runWithChallengeIfNeeded(true, "unlock $label on ${platform.label}") {
+                                            activeCloudVm.unlockDesktopApp(platform, processName, label)
                                         }
-                                    )
-                                },
-                                onRemoveDevice = { device ->
-                                    cloudSyncViewModel.removeLinkedDevice(device)
-                                },
-                                onLockDesktopApp = { platform, processName, label, durationMs ->
-                                    cloudSyncViewModel.lockDesktopApp(platform, processName, label, durationMs)
-                                },
-                                onUnlockDesktopApp = { platform, processName, label ->
-                                    runWithChallengeIfNeeded(true, "unlock $label on ${platform.label}") {
-                                        cloudSyncViewModel.unlockDesktopApp(platform, processName, label)
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
 
                         composable(ROUTE_ADVANCED) {

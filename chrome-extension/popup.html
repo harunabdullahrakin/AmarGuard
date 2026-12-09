@@ -24,6 +24,7 @@
         Sign in with the same Google account used on your AmarGuard Android or Desktop app to sync blocked websites, YouTube Shorts, and Reels shields automatically.
       </p>
       <button id="signInBtn" class="btn primary full">Sign in with Google</button>
+      <button id="skipSignInBtn" class="btn secondary full" style="margin-top:8px;">Skip &amp; Use Locally</button>
       <p id="authError" class="error hidden"></p>
     </main>
 
@@ -34,6 +35,7 @@
           <div id="userEmail" class="muted small"></div>
         </div>
         <div class="row-actions">
+          <button id="openSignInBtn" class="btn small primary hidden">Sign In</button>
           <button id="syncBtn" class="btn small secondary">Sync</button>
           <button id="signOutBtn" class="btn small danger">Sign Out</button>
         </div>
@@ -76,6 +78,28 @@
         </div>
         <ul id="rulesList" class="rules-list"></ul>
       </section>
+      <section class="card">
+        <div class="section-title">Uninstall Protection (Anti-Tamper)</div>
+        <p id="uninstallStatusText" class="muted small" style="margin:0 0 8px;">
+          Blocks chrome://extensions until your approval timer completes.
+        </p>
+        <div class="add-row" style="margin-bottom:8px;">
+          <select id="uninstallTimerSelect">
+            <option value="15">Timer: 15 min</option>
+            <option value="60">Timer: 1 hour</option>
+            <option value="360">Timer: 6 hours</option>
+            <option value="1440">Timer: 24 hours</option>
+          </select>
+          <button id="requestUninstallBtn" class="btn secondary small">Request Uninstall</button>
+        </div>
+        <div id="uninstallActionRow" class="row-actions hidden" style="margin-bottom:8px;">
+          <button id="approveUninstallBtn" class="btn danger small hidden">Approve Uninstall</button>
+          <button id="cancelUninstallBtn" class="btn secondary small hidden">Cancel</button>
+          <button id="relockUninstallBtn" class="btn primary small hidden">Re-Lock Now</button>
+        </div>
+        <div class="muted small" id="extIdRow" style="word-break:break-all;"></div>
+      </section>
+
       <p id="statusMsg" class="muted small"></p>
     </main>
 

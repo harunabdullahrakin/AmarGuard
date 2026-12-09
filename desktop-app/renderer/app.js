@@ -4,7 +4,9 @@ const shieldPill = document.getElementById("shieldPill");
 const syncMeta = document.getElementById("syncMeta");
 const syncNowBtn = document.getElementById("syncNowBtn");
 const signOutBtn = document.getElementById("signOutBtn");
+const headerSignInBtn = document.getElementById("headerSignInBtn");
 const signInBtn = document.getElementById("signInBtn");
+const skipSignInBtn = document.getElementById("skipSignInBtn");
 const authError = document.getElementById("authError");
 const actionError = document.getElementById("actionError");
 const webRuleError = document.getElementById("webRuleError");
@@ -15,6 +17,16 @@ const procInput = document.getElementById("procInput");
 const domainInput = document.getElementById("domainInput");
 const lockProcBtn = document.getElementById("lockProcBtn");
 const addDomainBtn = document.getElementById("addDomainBtn");
+const extIdInput = document.getElementById("extIdInput");
+const extCooldownSelect = document.getElementById("extCooldownSelect");
+const extLockStatus = document.getElementById("extLockStatus");
+const extPolicyStatus = document.getElementById("extPolicyStatus");
+const extLockError = document.getElementById("extLockError");
+const lockExtBtn = document.getElementById("lockExtBtn");
+const requestExtUnlockBtn = document.getElementById("requestExtUnlockBtn");
+const approveExtUninstallBtn = document.getElementById("approveExtUninstallBtn");
+const cancelExtUnlockBtn = document.getElementById("cancelExtUnlockBtn");
+let latestState = null;
 
 function cleanError(err) {
   const raw = typeof err === "string" ? err : err?.message || String(err || "Unexpected error");
@@ -63,6 +75,7 @@ function createEmptyRow(text) {
 
 function renderState(state) {
   if (!state) return;
+  latestState = state;
 
   const platform = state.platform || {
     code: "WINDOWS",
@@ -77,32 +90,40 @@ function renderState(state) {
 
   showNotice(state.syncError || "");
 
-  if (!state.session?.uid) {
+  const isSignedIn = Boolean(state.session?.uid);
+  const isLocalMode = !isSignedIn && Boolean(state.localMode);
+
+  if (!isSignedIn && !isLocalMode) {
     authView.classList.remove("hidden");
     dashboardView.classList.add("hidden");
+    headerSignInBtn.classList.add("hidden");
     syncNowBtn.classList.add("hidden");
     signOutBtn.classList.add("hidden");
     shieldPill.textContent = "SIGN IN";
     shieldPill.classList.remove("active");
-    syncMeta.textContent = "Sign in with Google to sync devices";
+    syncMeta.textContent = "Sign in with Google or continue locally";
     return;
   }
 
   authView.classList.add("hidden");
   dashboardView.classList.remove("hidden");
-  syncNowBtn.classList.remove("hidden");
-  signOutBtn.classList.remove("hidden");
+  headerSignInBtn.classList.toggle("hidden", isSignedIn);
+  syncNowBtn.classList.toggle("hidden", !isSignedIn);
+  signOutBtn.classList.toggle("hidden", !isSignedIn);
 
   const profile = state.profile || {};
   const shieldOn = profile.shieldEnabled !== false;
   shieldPill.textContent = shieldOn ? "SHIELD ACTIVE" : "SHIELD PAUSED";
   shieldPill.classList.toggle("active", shieldOn);
-  syncMeta.textContent = state.lastSyncedAtMs
-    ? `Synced ${new Date(state.lastSyncedAtMs).toLocaleTimeString()}`
-    : "Connected to AmarGuard Cloud";
+  syncMeta.textContent = isSignedIn
+    ? (state.lastSyncedAtMs
+        ? `Synced ${new Date(state.lastSyncedAtMs).toLocaleTimeString()}`
+        : "Connected to AmarGuard Cloud")
+    : "Offline Local Mode (not synced)";
 
-  document.getElementById("accountBanner").textContent =
-    `${state.session.displayName || "User"}${state.session.email ? ` (${state.session.email})` : ""}`;
+  document.getElementById("accountBanner").textContent = isSignedIn
+    ? `${state.session.displayName || "User"}${state.session.email ? ` (${state.session.email})` : ""}`
+    : "Offline Local Mode — Sign in with Google anytime to sync across devices";
   document.getElementById("hostsStatus").textContent = state.hostsStatus || "";
 
   document.getElementById("tShield").checked = shieldOn;
@@ -195,6 +216,57 @@ function renderState(state) {
       devicesList.appendChild(li);
     }
   }
+
+  // Render Chrome Extension Uninstall Lock state
+  const extLock = state.extensionLock || {
+    enabled: false,
+    extensionId: "",
+    cooldownMinutes: 15,
+    unlockReadyAtMs: 0,
+    policyStatus: "Not locked",
+  };
+  if (extLock.extensionId && document.activeElement !== extIdInput) {
+    extIdInput.value = extLock.extensionId;
+  }
+  if (document.activeElement !== extCooldownSelect) {
+    extCooldownSelect.value = String(extLock.cooldownMinutes || 15);
+  }
+  extPolicyStatus.textContent = extLock.policyStatus || "";
+
+  const now = Date.now();
+  const isWaiting = extLock.enabled && extLock.unlockReadyAtMs > now;
+  const isReadyToApprove = extLock.enabled && extLock.unlockReadyAtMs > 0 && extLock.unlockReadyAtMs <= now;
+
+  if (!extLock.enabled) {
+    extLockStatus.textContent = "Unlocked — enter your Chrome Extension ID and click Lock Extension to prevent removal.";
+    lockExtBtn.classList.remove("hidden");
+    requestExtUnlockBtn.classList.add("hidden");
+    approveExtUninstallBtn.classList.add("hidden");
+    cancelExtUnlockBtn.classList.add("hidden");
+    extIdInput.disabled = false;
+  } else if (isReadyToApprove) {
+    extLockStatus.textContent = "Approval timer finished! Click Approve Uninstall to release the Chrome extension lock.";
+    lockExtBtn.classList.add("hidden");
+    requestExtUnlockBtn.classList.add("hidden");
+    approveExtUninstallBtn.classList.remove("hidden");
+    cancelExtUnlockBtn.classList.remove("hidden");
+    extIdInput.disabled = true;
+  } else if (isWaiting) {
+    const minsLeft = Math.max(1, Math.ceil((extLock.unlockReadyAtMs - now) / 60000));
+    extLockStatus.textContent = `Extension locked — approval timer running (~${minsLeft} min remaining).`;
+    lockExtBtn.classList.add("hidden");
+    requestExtUnlockBtn.classList.add("hidden");
+    approveExtUninstallBtn.classList.add("hidden");
+    cancelExtUnlockBtn.classList.remove("hidden");
+    extIdInput.disabled = true;
+  } else {
+    extLockStatus.textContent = `Locked (${extLock.cooldownMinutes}m timer) — cannot be uninstalled until timer finishes and you approve.`;
+    lockExtBtn.classList.add("hidden");
+    requestExtUnlockBtn.classList.remove("hidden");
+    approveExtUninstallBtn.classList.add("hidden");
+    cancelExtUnlockBtn.classList.add("hidden");
+    extIdInput.disabled = true;
+  }
 }
 
 signInBtn.onclick = async () => {
@@ -209,6 +281,31 @@ signInBtn.onclick = async () => {
   } finally {
     signInBtn.disabled = false;
     signInBtn.textContent = "Sign in with Google";
+  }
+};
+
+skipSignInBtn.onclick = async () => {
+  showError(authError, "");
+  skipSignInBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.skipSignIn();
+    unwrapResponse(res, authError);
+  } catch (err) {
+    showError(authError, err);
+  } finally {
+    skipSignInBtn.disabled = false;
+  }
+};
+
+headerSignInBtn.onclick = async () => {
+  headerSignInBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.openSignIn();
+    unwrapResponse(res);
+  } catch (err) {
+    showNotice(err);
+  } finally {
+    headerSignInBtn.disabled = false;
   }
 };
 
@@ -306,6 +403,67 @@ addDomainBtn.onclick = handleAddDomain;
 domainInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") handleAddDomain();
 });
+
+lockExtBtn.onclick = async () => {
+  showError(extLockError, "");
+  lockExtBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.lockExtension(
+      extIdInput.value.trim(),
+      Number(extCooldownSelect.value)
+    );
+    unwrapResponse(res, extLockError);
+  } catch (err) {
+    showError(extLockError, err);
+  } finally {
+    lockExtBtn.disabled = false;
+  }
+};
+
+requestExtUnlockBtn.onclick = async () => {
+  showError(extLockError, "");
+  requestExtUnlockBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.requestExtensionUnlock();
+    unwrapResponse(res, extLockError);
+  } catch (err) {
+    showError(extLockError, err);
+  } finally {
+    requestExtUnlockBtn.disabled = false;
+  }
+};
+
+cancelExtUnlockBtn.onclick = async () => {
+  showError(extLockError, "");
+  cancelExtUnlockBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.cancelExtensionUnlock();
+    unwrapResponse(res, extLockError);
+  } catch (err) {
+    showError(extLockError, err);
+  } finally {
+    cancelExtUnlockBtn.disabled = false;
+  }
+};
+
+approveExtUninstallBtn.onclick = async () => {
+  showError(extLockError, "");
+  approveExtUninstallBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.approveExtensionUninstall();
+    unwrapResponse(res, extLockError);
+  } catch (err) {
+    showError(extLockError, err);
+  } finally {
+    approveExtUninstallBtn.disabled = false;
+  }
+};
+
+setInterval(() => {
+  if (latestState?.extensionLock?.enabled && latestState.extensionLock.unlockReadyAtMs > 0) {
+    renderState(latestState);
+  }
+}, 15_000);
 
 window.amarGuardApi.onStateUpdated(renderState);
 window.amarGuardApi

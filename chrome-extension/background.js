@@ -13,6 +13,22 @@ import {
 
 const SYNC_ALARM_NAME = "amarguard_cloud_sync";
 const SAFE_ASCII_URL_FILTER = /^[\x21-\x7E]{1,200}$/;
+const UNINSTALL_PROTECTION_KEY = "uninstallProtection";
+const DEFAULT_UNINSTALL_PROTECTION = {
+  enabled: true,
+  cooldownMinutes: 15,
+  unlockRequestedAtMs: 0,
+  unlockReadyAtMs: 0,
+  approvedUntilMs: 0,
+};
+const EXTENSION_SETTINGS_URL_PATTERNS = [
+  /^chrome:\/\/extensions(?:\/|\?|#|$)/i,
+  /^edge:\/\/extensions(?:\/|\?|#|$)/i,
+  /^brave:\/\/extensions(?:\/|\?|#|$)/i,
+  /^opera:\/\/extensions(?:\/|\?|#|$)/i,
+  /^vivaldi:\/\/extensions(?:\/|\?|#|$)/i,
+  /^chrome:\/\/settings\/extensions(?:\/|\?|#|$)/i,
+];
 
 const DEFAULT_SETTINGS = {
   shieldEnabled: true,
@@ -406,10 +422,29 @@ async function applyBlockingRules(settings, webRules) {
   });
 }
 
+async function getLocalState() {
+  const stored = await chrome.storage.local.get(["localMode", "syncedProfile", "syncedWebRules"]);
+  return {
+    localMode: Boolean(stored.localMode),
+    profile: { ...DEFAULT_SETTINGS, ...(stored.syncedProfile || {}) },
+    webRules: Array.isArray(stored.syncedWebRules) ? stored.syncedWebRules : [],
+  };
+}
+
+async function setLocalMode(enabled) {
+  const state = await getLocalState();
+  await chrome.storage.local.set({
+    localMode: Boolean(enabled),
+    syncedProfile: state.profile,
+    syncedWebRules: state.webRules,
+  });
+  if (enabled) {
+    await applyBlockingRules(state.profile, state.webRules);
+  }
+  return { localMode: Boolean(enabled), profile: state.profile, webRules: state.webRules };
+}
+
 async function addCloudWebRule(patternInput, ruleType = "DOMAIN") {
-  const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
-  const config = AMARGUARD_FIREBASE_CONFIG;
   const normalizedType = ["DOMAIN", "KEYWORD", "IP_ADDRESS"].includes(String(ruleType).toUpperCase())
     ? String(ruleType).toUpperCase()
     : "DOMAIN";
@@ -426,6 +461,26 @@ async function addCloudWebRule(patternInput, ruleType = "DOMAIN") {
   }
 
   const docId = await buildWebRuleDocId(normalizedType, cleanPattern);
+  const session = await ensureValidSession();
+  if (!session) {
+    const local = await getLocalState();
+    if (!local.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    const nextRules = local.webRules.filter((r) => r._docId !== docId);
+    nextRules.unshift({
+      _docId: docId,
+      pattern: cleanPattern,
+      ruleType: normalizedType,
+      category: "Chrome",
+      enabled: true,
+      lockedUntilMs: 0,
+      createdAtMs: Date.now(),
+    });
+    await chrome.storage.local.set({ syncedWebRules: nextRules });
+    await applyBlockingRules(local.profile, nextRules);
+    return { signedIn: false, localMode: true, profile: local.profile, webRules: nextRules };
+  }
+
+  const config = AMARGUARD_FIREBASE_CONFIG;
   const path = `users/${session.uid}/web_rules/${docId}`;
   const existing = await firestoreGet(config, session.idToken, path);
 
@@ -476,7 +531,14 @@ async function updateCloudToggle(field, value) {
     throw new Error("Unsupported protection setting.");
   }
   const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
+  if (!session) {
+    const local = await getLocalState();
+    if (!local.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    const nextProfile = { ...local.profile, [field]: Boolean(value) };
+    await chrome.storage.local.set({ syncedProfile: nextProfile });
+    await applyBlockingRules(nextProfile, local.webRules);
+    return { signedIn: false, localMode: true, profile: nextProfile, webRules: local.webRules };
+  }
   const config = AMARGUARD_FIREBASE_CONFIG;
   await firestoreCommitWrite(
     config,
@@ -493,17 +555,151 @@ async function updateCloudToggle(field, value) {
 }
 
 async function deleteCloudWebRule(docId) {
-  const session = await ensureValidSession();
-  if (!session) throw new Error("Sign in with Google first.");
   if (!docId || typeof docId !== "string") throw new Error("Invalid rule ID.");
+  const session = await ensureValidSession();
+  if (!session) {
+    const local = await getLocalState();
+    if (!local.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    const nextRules = local.webRules.filter((r) => r._docId !== docId);
+    await chrome.storage.local.set({ syncedWebRules: nextRules });
+    await applyBlockingRules(local.profile, nextRules);
+    return { signedIn: false, localMode: true, profile: local.profile, webRules: nextRules };
+  }
   const config = AMARGUARD_FIREBASE_CONFIG;
   await firestoreDelete(config, session.idToken, `users/${session.uid}/web_rules/${docId}`);
   return syncFromCloud();
 }
 
+async function getUninstallProtection() {
+  const stored = await chrome.storage.local.get([UNINSTALL_PROTECTION_KEY]);
+  const raw = stored[UNINSTALL_PROTECTION_KEY] || {};
+  return {
+    enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : true,
+    cooldownMinutes: [15, 60, 360, 1440].includes(Number(raw.cooldownMinutes))
+      ? Number(raw.cooldownMinutes)
+      : 15,
+    unlockRequestedAtMs: Number(raw.unlockRequestedAtMs || 0),
+    unlockReadyAtMs: Number(raw.unlockReadyAtMs || 0),
+    approvedUntilMs: Number(raw.approvedUntilMs || 0),
+  };
+}
+
+async function saveUninstallProtection(next) {
+  await chrome.storage.local.set({ [UNINSTALL_PROTECTION_KEY]: next });
+  return next;
+}
+
+function isUninstallCurrentlyApproved(prot, now = Date.now()) {
+  if (!prot.enabled) return true;
+  return prot.approvedUntilMs > now;
+}
+
+function isExtensionManagementUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  return EXTENSION_SETTINGS_URL_PATTERNS.some((rx) => rx.test(url));
+}
+
+async function guardExtensionManagementTab(tabId, url) {
+  if (tabId == null || !isExtensionManagementUrl(url)) return;
+  const prot = await getUninstallProtection();
+  if (isUninstallCurrentlyApproved(prot)) return;
+
+  const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
+  blockedUrl.searchParams.set("reason", "Extension Uninstall Protection Active");
+  if (prot.unlockReadyAtMs > Date.now()) {
+    blockedUrl.searchParams.set("unlockReadyAtMs", String(prot.unlockReadyAtMs));
+  }
+  chrome.tabs.update(tabId, { url: blockedUrl.toString() }).catch(() => {});
+}
+
+async function handleUninstallProtectionAction(message) {
+  const prot = await getUninstallProtection();
+  const now = Date.now();
+  const action = String(message?.action || "");
+
+  if (action === "ENABLE_LOCK") {
+    const mins = [15, 60, 360, 1440].includes(Number(message?.cooldownMinutes))
+      ? Number(message.cooldownMinutes)
+      : prot.cooldownMinutes;
+    return saveUninstallProtection({
+      enabled: true,
+      cooldownMinutes: mins,
+      unlockRequestedAtMs: 0,
+      unlockReadyAtMs: 0,
+      approvedUntilMs: 0,
+    });
+  }
+
+  if (action === "SET_COOLDOWN") {
+    const mins = [15, 60, 360, 1440].includes(Number(message?.cooldownMinutes))
+      ? Number(message.cooldownMinutes)
+      : 15;
+    // Prevent shortening an already-active lock without completing the approval timer
+    if (prot.enabled && !isUninstallCurrentlyApproved(prot, now) && mins < prot.cooldownMinutes) {
+      throw new Error("Cannot shorten the uninstall timer while protection is locked. Request uninstall first.");
+    }
+    return saveUninstallProtection({ ...prot, cooldownMinutes: mins });
+  }
+
+  if (action === "REQUEST_UNLOCK") {
+    if (!prot.enabled) return prot;
+    if (prot.unlockReadyAtMs > now) return prot; // Already counting down
+    const durationMs = prot.cooldownMinutes * 60 * 1000;
+    return saveUninstallProtection({
+      ...prot,
+      unlockRequestedAtMs: now,
+      unlockReadyAtMs: now + durationMs,
+      approvedUntilMs: 0,
+    });
+  }
+
+  if (action === "CANCEL_UNLOCK") {
+    return saveUninstallProtection({
+      ...prot,
+      unlockRequestedAtMs: 0,
+      unlockReadyAtMs: 0,
+      approvedUntilMs: 0,
+    });
+  }
+
+  if (action === "APPROVE_UNINSTALL") {
+    if (!prot.enabled) return prot;
+    if (!prot.unlockReadyAtMs || now < prot.unlockReadyAtMs) {
+      const minsLeft = prot.unlockReadyAtMs
+        ? Math.max(1, Math.ceil((prot.unlockReadyAtMs - now) / 60000))
+        : prot.cooldownMinutes;
+      throw new Error(`Uninstall cannot be approved yet. Wait ${minsLeft} min for the timer to complete.`);
+    }
+    // Grant a 10-minute approved uninstall window once the cooldown timer has completed
+    return saveUninstallProtection({
+      ...prot,
+      unlockRequestedAtMs: 0,
+      unlockReadyAtMs: 0,
+      approvedUntilMs: now + 10 * 60 * 1000,
+    });
+  }
+
+  return prot;
+}
+
+chrome.tabs.onCreated.addListener((tab) => {
+  const candidateUrl = tab?.pendingUrl || tab?.url;
+  if (candidateUrl) {
+    guardExtensionManagementTab(tab.id, candidateUrl).catch(() => {});
+  }
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const candidateUrl = changeInfo.url || tab?.url;
+  if (candidateUrl) {
+    guardExtensionManagementTab(tabId, candidateUrl).catch(() => {});
+  }
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.clear("selfguard_cloud_sync").catch(() => {});
   chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 0.5 });
+  getUninstallProtection().then((prot) => saveUninstallProtection(prot)).catch(() => {});
   syncFromCloud().catch(() => {});
 });
 
@@ -524,6 +720,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case "SIGN_IN":
         sendResponse({ ok: true, data: await startGoogleSignIn() });
         break;
+      case "SET_LOCAL_MODE":
+        sendResponse({ ok: true, data: await setLocalMode(Boolean(message.enabled)) });
+        break;
       case "SIGN_OUT":
         await signOut();
         sendResponse({ ok: true });
@@ -539,6 +738,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       case "UPDATE_TOGGLE":
         sendResponse({ ok: true, data: await updateCloudToggle(message.field, message.value) });
+        break;
+      case "UNINSTALL_PROTECTION":
+        sendResponse({ ok: true, data: await handleUninstallProtectionAction(message) });
         break;
       default:
         sendResponse({ ok: false, error: "Unknown message type" });

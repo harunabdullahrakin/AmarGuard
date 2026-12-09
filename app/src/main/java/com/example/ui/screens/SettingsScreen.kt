@@ -81,8 +81,8 @@ import com.example.ui.components.StatusPill
 @Composable
 fun SettingsScreen(
     uiState: GuardUiState,
-    cloudAccount: CloudAccountInfo,
-    cloudSyncStatus: CloudSyncStatus,
+    cloudAccount: CloudAccountInfo?,
+    cloudSyncStatus: CloudSyncStatus?,
     linkedDeviceCount: Int,
     onOpenDevicesSync: () -> Unit,
     onToggleDarkMode: () -> Unit,
@@ -154,20 +154,26 @@ fun SettingsScreen(
                             )
                             Column {
                                 Text(
-                                    text = cloudAccount.displayName.ifBlank { "Google Account" },
+                                    text = cloudAccount?.displayName?.ifBlank { "Google Account" }
+                                        ?: "Offline Local Mode",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = cloudAccount.email ?: "Signed in with Google",
+                                    text = cloudAccount?.email
+                                        ?: if (cloudAccount != null) "Signed in with Google" else "Sign in with Google to sync across devices",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                         StatusPill(
-                            label = if (cloudSyncStatus.isSyncing) "SYNCING" else "$linkedDeviceCount DEVICES",
-                            active = cloudSyncStatus.errorMessage == null
+                            label = when {
+                                cloudAccount == null -> "LOCAL ONLY"
+                                cloudSyncStatus?.isSyncing == true -> "SYNCING"
+                                else -> "$linkedDeviceCount DEVICES"
+                            },
+                            active = cloudAccount != null && cloudSyncStatus?.errorMessage == null
                         )
                     }
 
@@ -185,7 +191,10 @@ fun SettingsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Multi-Device, Chrome & Desktop Sync")
+                        Text(
+                            if (cloudAccount != null) "Multi-Device, Chrome & Desktop Sync"
+                            else "Sign in with Google to Enable Sync"
+                        )
                         Spacer(modifier = Modifier.weight(1f))
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,

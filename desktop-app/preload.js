@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("amarGuardApi", {
   getState: () => ipcRenderer.invoke("amarguard:getState"),
   signIn: () => ipcRenderer.invoke("amarguard:signIn"),
+  skipSignIn: () => ipcRenderer.invoke("amarguard:skipSignIn"),
+  openSignIn: () => ipcRenderer.invoke("amarguard:openSignIn"),
   signOut: () => ipcRenderer.invoke("amarguard:signOut"),
   syncNow: () => ipcRenderer.invoke("amarguard:syncNow"),
   toggleField: (field, value) => ipcRenderer.invoke("amarguard:toggleField", field, value),
@@ -10,6 +12,11 @@ contextBridge.exposeInMainWorld("amarGuardApi", {
   deleteWebRule: (docId) => ipcRenderer.invoke("amarguard:deleteWebRule", docId),
   lockDesktopApp: (proc, label) => ipcRenderer.invoke("amarguard:lockDesktopApp", proc, label),
   unlockDesktopApp: (docId) => ipcRenderer.invoke("amarguard:unlockDesktopApp", docId),
+  lockExtension: (extId, cooldownMinutes) =>
+    ipcRenderer.invoke("amarguard:lockExtension", extId, cooldownMinutes),
+  requestExtensionUnlock: () => ipcRenderer.invoke("amarguard:requestExtensionUnlock"),
+  cancelExtensionUnlock: () => ipcRenderer.invoke("amarguard:cancelExtensionUnlock"),
+  approveExtensionUninstall: () => ipcRenderer.invoke("amarguard:approveExtensionUninstall"),
   onStateUpdated: (cb) => {
     const listener = (_evt, data) => cb(data);
     ipcRenderer.on("amarguard:state", listener);

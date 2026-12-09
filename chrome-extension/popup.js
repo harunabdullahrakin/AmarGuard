@@ -6,12 +6,22 @@ const authError = document.getElementById("authError");
 const statusMsg = document.getElementById("statusMsg");
 const rulesList = document.getElementById("rulesList");
 const signInBtn = document.getElementById("signInBtn");
+const skipSignInBtn = document.getElementById("skipSignInBtn");
+const openSignInBtn = document.getElementById("openSignInBtn");
 const signOutBtn = document.getElementById("signOutBtn");
 const syncBtn = document.getElementById("syncBtn");
 const blockCurrentBtn = document.getElementById("blockCurrentBtn");
 const addRuleBtn = document.getElementById("addRuleBtn");
 const ruleInput = document.getElementById("ruleInput");
 const ruleTypeSelect = document.getElementById("ruleTypeSelect");
+const uninstallStatusText = document.getElementById("uninstallStatusText");
+const uninstallTimerSelect = document.getElementById("uninstallTimerSelect");
+const requestUninstallBtn = document.getElementById("requestUninstallBtn");
+const uninstallActionRow = document.getElementById("uninstallActionRow");
+const approveUninstallBtn = document.getElementById("approveUninstallBtn");
+const cancelUninstallBtn = document.getElementById("cancelUninstallBtn");
+const relockUninstallBtn = document.getElementById("relockUninstallBtn");
+const extIdRow = document.getElementById("extIdRow");
 
 function sendMessage(payload) {
   return new Promise((resolve) => {
@@ -30,42 +40,106 @@ function sendMessage(payload) {
 }
 
 async function render() {
-  const { authSession, syncedProfile, syncedWebRules, lastSyncedAtMs } =
+  const { authSession, localMode, syncedProfile, syncedWebRules, lastSyncedAtMs, uninstallProtection } =
     await chrome.storage.local.get([
       "authSession",
+      "localMode",
       "syncedProfile",
       "syncedWebRules",
       "lastSyncedAtMs",
+      "uninstallProtection",
     ]);
 
-  if (!authSession?.uid) {
+  const isSignedIn = Boolean(authSession?.uid);
+  const isLocalOnly = !isSignedIn && Boolean(localMode);
+
+  if (!isSignedIn && !isLocalOnly) {
     signedOutView.classList.remove("hidden");
     signedInView.classList.add("hidden");
     statusPill.textContent = "SIGN IN";
     statusPill.classList.remove("active");
-    syncMeta.textContent = "Google Account Required";
+    syncMeta.textContent = "Sign in or use locally";
     return;
   }
 
   signedOutView.classList.add("hidden");
   signedInView.classList.remove("hidden");
 
-  document.getElementById("userName").textContent = authSession.displayName || "AmarGuard User";
-  document.getElementById("userEmail").textContent = authSession.email || "";
+  openSignInBtn.classList.toggle("hidden", isSignedIn);
+  syncBtn.classList.toggle("hidden", !isSignedIn);
+  signOutBtn.classList.toggle("hidden", !isSignedIn);
+
+  document.getElementById("userName").textContent = isSignedIn
+    ? (authSession.displayName || "AmarGuard User")
+    : "Offline Local Mode";
+  document.getElementById("userEmail").textContent = isSignedIn
+    ? (authSession.email || "")
+    : "Rules saved locally in Chrome";
 
   const profile = syncedProfile || {};
   const shieldOn = profile.shieldEnabled !== false;
   statusPill.textContent = shieldOn ? "SHIELD ON" : "PAUSED";
   statusPill.classList.toggle("active", shieldOn);
-  syncMeta.textContent = lastSyncedAtMs
-    ? `Synced ${new Date(lastSyncedAtMs).toLocaleTimeString()}`
-    : "Cloud Sync Ready";
+  syncMeta.textContent = isSignedIn
+    ? (lastSyncedAtMs
+        ? `Synced ${new Date(lastSyncedAtMs).toLocaleTimeString()}`
+        : "Cloud Sync Ready")
+    : "Local Mode";
 
   document.getElementById("toggleShield").checked = shieldOn;
   document.getElementById("toggleYtShorts").checked = profile.blockYoutubeShorts !== false;
   document.getElementById("toggleIgReels").checked = profile.blockInstagramReels !== false;
   document.getElementById("toggleFbReels").checked = profile.blockFacebookReels !== false;
   document.getElementById("toggleTiktok").checked = profile.blockTiktok !== false;
+
+  const prot = uninstallProtection || {
+    enabled: true,
+    cooldownMinutes: 15,
+    unlockRequestedAtMs: 0,
+    unlockReadyAtMs: 0,
+    approvedUntilMs: 0,
+  };
+  const now = Date.now();
+  uninstallTimerSelect.value = String(prot.cooldownMinutes || 15);
+  extIdRow.textContent = `Extension ID (for Desktop OS Policy Lock): ${chrome.runtime.id}`;
+
+  const isApproved = !prot.enabled || prot.approvedUntilMs > now;
+  const isWaiting = prot.enabled && prot.unlockReadyAtMs > now;
+  const isReadyToApprove = prot.enabled && prot.unlockReadyAtMs > 0 && prot.unlockReadyAtMs <= now && !isApproved;
+
+  if (isApproved) {
+    const minsLeft = Math.max(1, Math.ceil((prot.approvedUntilMs - now) / 60000));
+    uninstallStatusText.textContent = prot.enabled
+      ? `Uninstall approved (${minsLeft}m window open). You can now open chrome://extensions.`
+      : "Uninstall protection is unlocked.";
+    requestUninstallBtn.classList.add("hidden");
+    uninstallActionRow.classList.remove("hidden");
+    approveUninstallBtn.classList.add("hidden");
+    cancelUninstallBtn.classList.add("hidden");
+    relockUninstallBtn.classList.remove("hidden");
+  } else if (isReadyToApprove) {
+    uninstallStatusText.textContent = "Timer complete! Click Approve Uninstall to unlock chrome://extensions for 10 minutes.";
+    requestUninstallBtn.classList.add("hidden");
+    uninstallActionRow.classList.remove("hidden");
+    approveUninstallBtn.classList.remove("hidden");
+    cancelUninstallBtn.classList.remove("hidden");
+    relockUninstallBtn.classList.add("hidden");
+  } else if (isWaiting) {
+    const minsLeft = Math.max(1, Math.ceil((prot.unlockReadyAtMs - now) / 60000));
+    uninstallStatusText.textContent = `Uninstall locked — approval timer running (~${minsLeft} min remaining).`;
+    requestUninstallBtn.classList.add("hidden");
+    uninstallActionRow.classList.remove("hidden");
+    approveUninstallBtn.classList.add("hidden");
+    cancelUninstallBtn.classList.remove("hidden");
+    relockUninstallBtn.classList.add("hidden");
+  } else {
+    uninstallStatusText.textContent = `Locked (${prot.cooldownMinutes}m timer). chrome://extensions is blocked until timer completes and uninstall is approved.`;
+    requestUninstallBtn.classList.remove("hidden");
+    uninstallActionRow.classList.add("hidden");
+    approveUninstallBtn.classList.add("hidden");
+    cancelUninstallBtn.classList.add("hidden");
+    relockUninstallBtn.classList.add("hidden");
+  }
 
   rulesList.innerHTML = "";
   const rules = (syncedWebRules || []).slice(0, 30);
@@ -110,6 +184,26 @@ signInBtn.addEventListener("click", async () => {
     signInBtn.disabled = false;
     signInBtn.textContent = "Sign in with Google";
     await render();
+  }
+});
+
+skipSignInBtn.addEventListener("click", async () => {
+  skipSignInBtn.disabled = true;
+  try {
+    await sendMessage({ type: "SET_LOCAL_MODE", enabled: true });
+    await render();
+  } finally {
+    skipSignInBtn.disabled = false;
+  }
+});
+
+openSignInBtn.addEventListener("click", async () => {
+  openSignInBtn.disabled = true;
+  try {
+    await sendMessage({ type: "SET_LOCAL_MODE", enabled: false });
+    await render();
+  } finally {
+    openSignInBtn.disabled = false;
   }
 });
 
@@ -210,4 +304,86 @@ ruleInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") handleAddRule();
 });
 
+uninstallTimerSelect.addEventListener("change", async () => {
+  uninstallTimerSelect.disabled = true;
+  try {
+    const res = await sendMessage({
+      type: "UNINSTALL_PROTECTION",
+      action: "SET_COOLDOWN",
+      cooldownMinutes: Number(uninstallTimerSelect.value),
+    });
+    statusMsg.textContent = res?.ok
+      ? `Uninstall approval timer set to ${uninstallTimerSelect.value} min.`
+      : res?.error || "Could not change uninstall timer.";
+  } finally {
+    uninstallTimerSelect.disabled = false;
+    await render();
+  }
+});
+
+requestUninstallBtn.addEventListener("click", async () => {
+  requestUninstallBtn.disabled = true;
+  try {
+    const res = await sendMessage({
+      type: "UNINSTALL_PROTECTION",
+      action: "REQUEST_UNLOCK",
+    });
+    statusMsg.textContent = res?.ok
+      ? "Uninstall timer started. Extension stays locked until countdown finishes."
+      : res?.error || "Failed to start uninstall timer.";
+  } finally {
+    requestUninstallBtn.disabled = false;
+    await render();
+  }
+});
+
+approveUninstallBtn.addEventListener("click", async () => {
+  approveUninstallBtn.disabled = true;
+  try {
+    const res = await sendMessage({
+      type: "UNINSTALL_PROTECTION",
+      action: "APPROVE_UNINSTALL",
+    });
+    statusMsg.textContent = res?.ok
+      ? "Uninstall approved for 10 minutes. You can now open chrome://extensions."
+      : res?.error || "Uninstall cannot be approved yet.";
+  } finally {
+    approveUninstallBtn.disabled = false;
+    await render();
+  }
+});
+
+cancelUninstallBtn.addEventListener("click", async () => {
+  cancelUninstallBtn.disabled = true;
+  try {
+    const res = await sendMessage({
+      type: "UNINSTALL_PROTECTION",
+      action: "CANCEL_UNLOCK",
+    });
+    statusMsg.textContent = res?.ok ? "Uninstall request cancelled. Lock remains active." : res?.error || "Cancel failed.";
+  } finally {
+    cancelUninstallBtn.disabled = false;
+    await render();
+  }
+});
+
+relockUninstallBtn.addEventListener("click", async () => {
+  relockUninstallBtn.disabled = true;
+  try {
+    const res = await sendMessage({
+      type: "UNINSTALL_PROTECTION",
+      action: "ENABLE_LOCK",
+      cooldownMinutes: Number(uninstallTimerSelect.value),
+    });
+    statusMsg.textContent = res?.ok ? "Uninstall protection re-locked." : res?.error || "Re-lock failed.";
+  } finally {
+    relockUninstallBtn.disabled = false;
+    await render();
+  }
+});
+
 render();
+setInterval(() => {
+  render().catch(() => {});
+}, 15_000);
+
