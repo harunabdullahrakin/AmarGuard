@@ -21,7 +21,7 @@ This extension includes Manifest V3 icons (`icons/icon16.png`, `icons/icon48.png
 ### Manual Upload
 1. Register a [Chrome Web Store Developer Account](https://chrome.google.com/webstore/devconsole) ($5 one-time Google fee).
 2. Click **New Item** and upload `AmarGuard-Chrome-Extension.zip` from the latest GitHub Release.
-3. Fill in the Store Listing details, privacy policy, and permission justifications (`storage`, `tabs`, `alarms`, `declarativeNetRequest`, `identity`), then submit for review.
+3. Fill in the Store Listing details, privacy policy, and permission justifications (`storage`, `tabs`, `alarms`, `declarativeNetRequest`), then submit for review.
 
 ### Automated Publishing via GitHub Actions
 After creating the item once in the Chrome Web Store Developer Dashboard, configure these 4 GitHub Repository Secrets (Settings → Secrets and variables → Actions):

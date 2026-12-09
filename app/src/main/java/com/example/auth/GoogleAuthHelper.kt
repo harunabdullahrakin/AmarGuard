@@ -20,6 +20,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -31,6 +32,22 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 private const val TAG = "Auth"
+private const val AUTH_PREFS_NAME = "amarguard_auth_prefs"
+private const val KEY_SKIP_CLOUD_SIGN_IN = "skip_cloud_sign_in"
+
+fun isLocalOnlyModePreferred(context: Context): Boolean {
+    return context.applicationContext
+        .getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+        .getBoolean(KEY_SKIP_CLOUD_SIGN_IN, false)
+}
+
+fun setLocalOnlyModePreferred(context: Context, skipSignIn: Boolean) {
+    context.applicationContext
+        .getSharedPreferences(AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(KEY_SKIP_CLOUD_SIGN_IN, skipSignIn)
+        .apply()
+}
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -44,6 +61,36 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+private fun looksLikeSystemOrSha1Rejection(error: Throwable): Boolean {
+    val msg = error.message.orEmpty().lowercase()
+    return msg.contains("16:") ||
+        msg.contains("10:") ||
+        msg.contains("developer") ||
+        msg.contains("caller") ||
+        msg.contains("reauth") ||
+        msg.contains("matching credential") ||
+        msg.contains("sha") ||
+        msg.contains("signature") ||
+        msg.contains("not configured") ||
+        msg.contains("server client")
+}
+
+private suspend fun signInWithGoogleBrowserFlow(
+    activity: Activity,
+    auth: FirebaseAuth
+): FirebaseUser? {
+    val pending = auth.pendingAuthResult
+    val result = if (pending != null) {
+        pending.await()
+    } else {
+        val provider = OAuthProvider.newBuilder("google.com")
+            .addCustomParameter("prompt", "select_account")
+            .build()
+        auth.startActivityForSignInWithProvider(activity, provider).await()
+    }
+    return result.user ?: auth.currentUser
 }
 
 fun attemptAutoSignIn(
@@ -62,23 +109,34 @@ fun attemptAutoSignIn(
         onAuthSuccess()
         return
     }
-    val clientId = runCatching { context.getString(R.string.default_web_client_id) }
-        .getOrNull()
-        ?.trim()
-        ?.takeIf { it.isNotBlank() }
-        ?: run {
-            onUnauthenticated()
-            return
-        }
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
-        .build()
+
     scope.launch {
+        // Complete any pending browser OAuth sign-in if the Activity was recreated mid-flow.
+        val pendingTask = auth.pendingAuthResult
+        if (pendingTask != null) {
+            val completedUser = runCatching { pendingTask.await().user ?: auth.currentUser }.getOrNull()
+            if (completedUser != null) {
+                onAuthSuccess()
+                return@launch
+            }
+        }
+
+        val clientId = runCatching { context.getString(R.string.default_web_client_id) }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: run {
+                onUnauthenticated()
+                return@launch
+            }
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(true)
+            .setServerClientId(clientId)
+            .setAutoSelectEnabled(true)
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
         try {
             val activity = context.findActivity() ?: context
             val cred = credentialManager.getCredential(activity, request).credential
@@ -87,7 +145,11 @@ fun attemptAutoSignIn(
                 auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
-                onAuthSuccess()
+                if (auth.currentUser != null) {
+                    onAuthSuccess()
+                } else {
+                    onUnauthenticated()
+                }
             } else {
                 onUnauthenticated()
             }
@@ -103,31 +165,34 @@ fun onGoogleSignInClicked(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: (String?) -> Unit = {}
 ) {
     val auth = runCatching { Firebase.auth }.getOrNull()
     if (auth == null) {
-        onAuthError("Cloud authentication service is unavailable. Restart AmarGuard and try again.")
+        onAuthError("Cloud authentication service is unavailable. You can continue offline in Local-Only mode.")
+        return
+    }
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError("Unable to locate foreground Activity for Google Sign-In.")
         return
     }
     val clientId = runCatching { context.getString(R.string.default_web_client_id) }
         .getOrNull()
         ?.trim()
         ?.takeIf { it.isNotBlank() }
-        ?: run {
-            onAuthError("Google Sign-In client ID is missing from this build.")
-            return
-        }
-    val activity = context.findActivity()
-    if (activity == null) {
-        onAuthError("Unable to locate foreground Activity for Google Sign-In.")
-        return
-    }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
-        .build()
+
     scope.launch {
+        if (clientId == null) {
+            runBrowserFallback(activity, auth, onAuthSuccess, onAuthError)
+            return@launch
+        }
+
+        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(signInOption)
+            .build()
+
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -135,23 +200,80 @@ fun onGoogleSignInClicked(
                 auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
-                onAuthSuccess()
+                if (auth.currentUser != null) {
+                    setLocalOnlyModePreferred(context, false)
+                    onAuthSuccess()
+                } else {
+                    onAuthError("Google sign-in completed, but no active session was returned. Try browser sign-in below.")
+                }
             } else {
-                onAuthError("Unexpected credential type received from Google Sign-In.")
+                Log.w(TAG, "Unexpected credential type (${cred.type}); falling back to Google browser OAuth")
+                runBrowserFallback(activity, auth, onAuthSuccess, onAuthError)
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            Log.w(TAG, "Google Credential Manager cancelled/rejected: ${e.message}", e)
+            if (looksLikeSystemOrSha1Rejection(e)) {
+                // Play Services frequently wraps SHA-1/OAuth rejections inside cancellation errors.
+                runBrowserFallback(activity, auth, onAuthSuccess, onAuthError)
+            } else {
+                onAuthCancelled(
+                    "Google account picker did not complete. Tap \"Sign in via Browser\" if selecting your account returned you here, or continue offline."
+                )
+            }
         } catch (e: NoCredentialException) {
-            Log.w(TAG, "No Google account available on device: ${e.message}", e)
-            onAuthError("No Google account found on this device. Add a Google account in Android Settings and try again.")
+            Log.w(TAG, "No Google Play credential returned; falling back to Google browser OAuth: ${e.message}", e)
+            runBrowserFallback(activity, auth, onAuthSuccess, onAuthError)
         } catch (e: GetCredentialException) {
-            Log.e(TAG, "Google Credential Manager error", e)
-            onAuthError(e.errorMessage?.toString() ?: e.localizedMessage ?: "Google Sign-In failed. Check Google Play Services and internet connection.")
+            Log.w(TAG, "Credential Manager failed (${e.type}); falling back to Google browser OAuth", e)
+            runBrowserFallback(activity, auth, onAuthSuccess, onAuthError)
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            onAuthError(e.localizedMessage ?: "Sign in failed. Try browser sign-in or continue offline.")
         }
+    }
+}
+
+fun onGoogleBrowserSignInClicked(
+    context: Context,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope
+) {
+    val auth = runCatching { Firebase.auth }.getOrNull()
+    if (auth == null) {
+        onAuthError("Cloud authentication service is unavailable. You can continue offline in Local-Only mode.")
+        return
+    }
+    val activity = context.findActivity()
+    if (activity == null) {
+        onAuthError("Unable to locate foreground Activity for Google Sign-In.")
+        return
+    }
+    scope.launch {
+        runBrowserFallback(activity, auth, onAuthSuccess, onAuthError)
+    }
+}
+
+private suspend fun runBrowserFallback(
+    activity: Activity,
+    auth: FirebaseAuth,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    try {
+        val user = signInWithGoogleBrowserFlow(activity, auth)
+        if (user != null) {
+            setLocalOnlyModePreferred(activity, false)
+            onAuthSuccess()
+        } else {
+            onAuthError("Google sign-in did not return an account. Please try again or continue offline.")
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "Google browser OAuth sign-in failed", e)
+        onAuthError(
+            e.localizedMessage
+                ?: "Google sign-in could not complete. Check your internet connection or continue offline."
+        )
     }
 }
 

@@ -2,12 +2,13 @@ import { AMARGUARD_FIREBASE_CONFIG } from "./config.js";
 import {
   buildSafeDocId,
   buildWebRuleDocId,
+  createGoogleAuthUri,
   firestoreCommitWrite,
   firestoreDelete,
   firestoreGet,
   firestoreList,
   refreshFirebaseToken,
-  signInWithGoogleIdToken,
+  signInWithAuthCallback,
 } from "./firebase-rest.js";
 
 const SYNC_ALARM_NAME = "amarguard_cloud_sync";
@@ -78,54 +79,176 @@ async function ensureValidSession() {
   }
 }
 
+const PENDING_AUTH_KEY = "amarguard_pending_auth";
+const PENDING_AUTH_TTL_MS = 3 * 60 * 1000;
+
+let activeSignInWaiter = null;
+let processingCallbackUrl = null;
+
+function authSessionStorage() {
+  return chrome.storage.session || chrome.storage.local;
+}
+
+async function getPendingAuth() {
+  const res = await authSessionStorage().get([PENDING_AUTH_KEY]);
+  const pending = res[PENDING_AUTH_KEY];
+  if (!pending) return null;
+  if (Date.now() - Number(pending.startedAtMs || 0) > PENDING_AUTH_TTL_MS) {
+    await authSessionStorage().remove([PENDING_AUTH_KEY]);
+    return null;
+  }
+  return pending;
+}
+
+async function setPendingAuth(data) {
+  await authSessionStorage().set({ [PENDING_AUTH_KEY]: data });
+}
+
+async function clearPendingAuth() {
+  await authSessionStorage().remove([PENDING_AUTH_KEY]);
+}
+
+function settleActiveWaiter(err, value) {
+  const waiter = activeSignInWaiter;
+  activeSignInWaiter = null;
+  if (!waiter) return;
+  clearTimeout(waiter.timer);
+  if (err) waiter.reject(err);
+  else waiter.resolve(value);
+}
+
+async function finalizeAuthCallback(pending, callbackUrl) {
+  if (processingCallbackUrl === callbackUrl) return;
+  processingCallbackUrl = callbackUrl;
+  await clearPendingAuth();
+
+  if (pending.popupWindowId != null) {
+    chrome.windows.remove(pending.popupWindowId).catch(() => {});
+  } else if (pending.popupTabId != null) {
+    chrome.tabs.remove(pending.popupTabId).catch(() => {});
+  }
+
+  try {
+    const parsed = new URL(callbackUrl);
+    const fragmentParams = new URLSearchParams(parsed.hash.slice(1));
+    const oauthError = parsed.searchParams.get("error") || fragmentParams.get("error");
+    if (oauthError) {
+      throw new Error(
+        oauthError === "access_denied"
+          ? "Google Sign-In was cancelled."
+          : `Google Sign-In error: ${oauthError}`
+      );
+    }
+
+    const session = await signInWithAuthCallback(
+      AMARGUARD_FIREBASE_CONFIG.apiKey,
+      callbackUrl,
+      pending.sessionId
+    );
+    await chrome.storage.local.set({ authSession: session });
+    await syncFromCloud().catch(() => {});
+    settleActiveWaiter(null, session);
+  } catch (err) {
+    settleActiveWaiter(err instanceof Error ? err : new Error(String(err)));
+  } finally {
+    processingCallbackUrl = null;
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const candidateUrl = changeInfo.url || tab?.url;
+  if (!candidateUrl) return;
+  getPendingAuth()
+    .then((pending) => {
+      if (!pending || !pending.authHandlerUri) return;
+      const matchesTab =
+        (pending.popupTabId != null && tabId === pending.popupTabId) ||
+        (pending.popupWindowId != null && tab?.windowId === pending.popupWindowId);
+      if (!matchesTab) return;
+      if (!candidateUrl.startsWith(pending.authHandlerUri)) return;
+      const hasParams =
+        candidateUrl.includes("code=") ||
+        candidateUrl.includes("error=") ||
+        candidateUrl.includes("state=");
+      if (!hasParams) return;
+      return finalizeAuthCallback(pending, candidateUrl);
+    })
+    .catch(() => {});
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  getPendingAuth()
+    .then(async (pending) => {
+      if (!pending || pending.popupWindowId !== windowId) return;
+      await clearPendingAuth();
+      settleActiveWaiter(new Error("Google Sign-In was cancelled."));
+    })
+    .catch(() => {});
+});
+
 async function startGoogleSignIn() {
   const config = AMARGUARD_FIREBASE_CONFIG;
-  if (!config.apiKey || !config.oauthClientId) {
+  if (!config.apiKey || !config.projectId) {
     throw new Error("AmarGuard cloud sign-in configuration is unavailable.");
   }
 
-  const redirectUri = chrome.identity.getRedirectURL();
-  const nonce = crypto.randomUUID();
-  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  authUrl.searchParams.set("client_id", config.oauthClientId);
-  authUrl.searchParams.set("response_type", "id_token");
-  authUrl.searchParams.set("redirect_uri", redirectUri);
-  authUrl.searchParams.set("scope", "openid email profile");
-  authUrl.searchParams.set("nonce", nonce);
-  authUrl.searchParams.set("prompt", "select_account");
+  // Close any stale auth popup before starting a fresh sign-in attempt
+  const existing = await getPendingAuth();
+  if (existing?.popupWindowId != null) {
+    chrome.windows.remove(existing.popupWindowId).catch(() => {});
+  }
+  await clearPendingAuth();
+  settleActiveWaiter(new Error("Replaced by a newer sign-in attempt."));
 
-  const callbackUrl = await chrome.identity.launchWebAuthFlow({
-    url: authUrl.toString(),
-    interactive: true,
+  const authHandlerUri = `https://${config.projectId}.firebaseapp.com/__/auth/handler`;
+  const { authUri, sessionId } = await createGoogleAuthUri(config.apiKey, authHandlerUri);
+
+  let popupWindowId = null;
+  let popupTabId = null;
+  try {
+    const popup = await chrome.windows.create({
+      url: authUri,
+      type: "popup",
+      width: 520,
+      height: 680,
+      focused: true,
+    });
+    popupWindowId = popup?.id ?? null;
+    popupTabId = popup?.tabs?.[0]?.id ?? null;
+  } catch {
+    const tab = await chrome.tabs.create({ url: authUri, active: true });
+    popupTabId = tab?.id ?? null;
+    popupWindowId = tab?.windowId ?? null;
+  }
+
+  if (popupTabId == null && popupWindowId == null) {
+    throw new Error("Could not open the Google Sign-In window.");
+  }
+
+  await setPendingAuth({
+    popupWindowId,
+    popupTabId,
+    sessionId,
+    authHandlerUri,
+    startedAtMs: Date.now(),
   });
 
-  if (!callbackUrl) {
-    throw new Error("Google Sign-In was cancelled.");
-  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(async () => {
+      const stale = await getPendingAuth();
+      if (stale?.popupWindowId != null) {
+        chrome.windows.remove(stale.popupWindowId).catch(() => {});
+      }
+      await clearPendingAuth();
+      settleActiveWaiter(new Error("Google Sign-In timed out. Please try again."));
+    }, PENDING_AUTH_TTL_MS);
 
-  const parsed = new URL(callbackUrl);
-  const fragmentParams = new URLSearchParams(parsed.hash.slice(1));
-  const oauthError = fragmentParams.get("error") || parsed.searchParams.get("error");
-  if (oauthError) {
-    throw new Error(
-      oauthError === "access_denied"
-        ? "Google Sign-In was cancelled."
-        : `Google Sign-In error: ${oauthError}`
-    );
-  }
-
-  const googleIdToken = fragmentParams.get("id_token") || parsed.searchParams.get("id_token");
-  if (!googleIdToken) {
-    throw new Error("Google did not return an ID token. Please try signing in again.");
-  }
-
-  const session = await signInWithGoogleIdToken(config.apiKey, googleIdToken, redirectUri);
-  await chrome.storage.local.set({ authSession: session });
-  await syncFromCloud();
-  return session;
+    activeSignInWaiter = { resolve, reject, timer };
+  });
 }
 
 async function signOut() {
+  await clearPendingAuth();
   await chrome.storage.local.remove(["authSession", "syncedProfile", "syncedWebRules", "lastSyncedAtMs"]);
   await applyBlockingRules(DEFAULT_SETTINGS, []);
 }

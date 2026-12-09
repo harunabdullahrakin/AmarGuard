@@ -459,52 +459,138 @@ function listenOnLoopback(server, preferredPort) {
   });
 }
 
-function buildOAuthCallbackHtml() {
+function timingSafeEqualStrings(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function verifyFirebaseIdToken(idToken) {
+  const res = await fetchWithTimeout(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idToken }),
+    }
+  );
+  const data = await safeJson(res);
+  const user = Array.isArray(data?.users) ? data.users[0] : null;
+  if (!res.ok || !user?.localId) {
+    throw new Error(data?.error?.message || "Could not verify Google Sign-In token.");
+  }
+  return {
+    uid: user.localId,
+    email: user.email || "",
+    displayName: user.displayName || "AmarGuard User",
+  };
+}
+
+function buildOAuthBridgeHtml(authNonce) {
   const logoHtml = LOGO_DATA_URI
-    ? `<img src="${LOGO_DATA_URI}" alt="AmarGuard" style="width:64px;height:64px;border-radius:16px;margin-bottom:14px;box-shadow:0 8px 24px rgba(0,0,0,0.45);" />`
+    ? `<img src="${LOGO_DATA_URI}" alt="AmarGuard" style="width:68px;height:68px;border-radius:18px;margin-bottom:14px;box-shadow:0 8px 24px rgba(0,0,0,0.45);" />`
     : "";
+  const safeFirebaseConfig = JSON.stringify({
+    apiKey: SERVER_CONFIG.apiKey,
+    authDomain: `${SERVER_CONFIG.projectId}.firebaseapp.com`,
+    projectId: SERVER_CONFIG.projectId,
+  }).replace(/</g, "\\u003c");
+  const safeNonce = JSON.stringify(authNonce).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>AmarGuard Sign-In</title>
+  <title>AmarGuard — Sign in with Google</title>
   <style>
     body { margin:0; min-height:100vh; display:grid; place-items:center; background:radial-gradient(circle at top, #2a1810, #130d0a 65%); color:#fff7f2; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
-    .card { max-width:420px; text-align:center; background:#1b130e; border:1px solid #3a291f; border-radius:22px; padding:32px 26px; box-shadow:0 20px 50px rgba(0,0,0,0.5); }
-    h2 { margin:0 0 8px; font-size:20px; }
-    p { margin:0; color:#b59a8a; font-size:14px; line-height:1.5; }
+    .card { width:min(420px, 90vw); text-align:center; background:#1b130e; border:1px solid #3a291f; border-radius:22px; padding:32px 26px; box-shadow:0 20px 50px rgba(0,0,0,0.5); }
+    h2 { margin:0 0 8px; font-size:21px; }
+    p { margin:0 0 20px; color:#b59a8a; font-size:14px; line-height:1.5; }
+    button { width:100%; border:none; border-radius:12px; padding:13px 18px; font-size:15px; font-weight:700; cursor:pointer; background:#e86a33; color:#fff; transition:filter 0.15s ease; }
+    button:hover { filter:brightness(1.08); }
+    button:disabled { opacity:0.65; cursor:default; }
+    .error { color:#f87171; font-size:13px; margin-top:12px; min-height:18px; }
   </style>
 </head>
 <body>
-  <div class="card" id="box">
+  <div class="card">
     ${logoHtml}
-    <h2 id="title">Completing AmarGuard Sign-In...</h2>
-    <p id="msg">Please wait a moment while we connect your Google account.</p>
+    <h2 id="title">Sign in to AmarGuard</h2>
+    <p id="msg">Use the same Google account as your AmarGuard Android app and Chrome Extension to sync your shield rules.</p>
+    <button id="googleBtn" type="button">Continue with Google</button>
+    <div id="err" class="error"></div>
   </div>
-  <script>
-    const hashParams = new URLSearchParams(window.location.hash.slice(1));
-    const queryParams = new URLSearchParams(window.location.search);
-    const idToken = hashParams.get("id_token") || queryParams.get("id_token");
-    const oauthError = hashParams.get("error") || queryParams.get("error");
-    const oauthDesc = hashParams.get("error_description") || queryParams.get("error_description") || "";
-    fetch("/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ idToken, oauthError, oauthDesc })
-    })
-    .then(async (r) => {
-      const text = await r.text();
-      if (r.ok) {
-        document.getElementById("title").textContent = "Signed in to AmarGuard!";
-        document.getElementById("msg").textContent = "You can close this browser tab and return to the AmarGuard desktop app.";
-      } else {
-        document.getElementById("title").textContent = "Sign-in did not complete";
-        document.getElementById("msg").textContent = text || "Return to AmarGuard to try again.";
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+    import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+
+    const firebaseConfig = ${safeFirebaseConfig};
+    const nonce = ${safeNonce};
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+
+    const btn = document.getElementById("googleBtn");
+    const titleEl = document.getElementById("title");
+    const msgEl = document.getElementById("msg");
+    const errEl = document.getElementById("err");
+
+    async function completeWithUser(user) {
+      btn.disabled = true;
+      btn.textContent = "Connecting to AmarGuard...";
+      errEl.textContent = "";
+      const idToken = await user.getIdToken(true);
+      const refreshToken = user.refreshToken || "";
+      const res = await fetch("/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nonce, idToken, refreshToken }),
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        throw new Error(text || "Could not finish connecting to AmarGuard.");
       }
-    })
-    .catch(() => {
-      document.getElementById("title").textContent = "Sign-in interrupted";
-      document.getElementById("msg").textContent = "Please return to AmarGuard and try again.";
+      titleEl.textContent = "Signed in to AmarGuard!";
+      msgEl.textContent = "You can close this browser tab and return to the AmarGuard desktop app.";
+      btn.style.display = "none";
+    }
+
+    // Complete automatically if returning from a redirect fallback
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result && result.user) {
+          return completeWithUser(result.user);
+        }
+      })
+      .catch((e) => {
+        errEl.textContent = e?.message || "Google Sign-In failed. Please try again.";
+        btn.disabled = false;
+        btn.textContent = "Continue with Google";
+      });
+
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Waiting for Google...";
+      errEl.textContent = "";
+      try {
+        const result = await signInWithPopup(auth, provider);
+        await completeWithUser(result.user);
+      } catch (e) {
+        if (e?.code === "auth/popup-blocked") {
+          btn.textContent = "Redirecting to Google...";
+          await signInWithRedirect(auth, provider);
+          return;
+        }
+        errEl.textContent =
+          e?.code === "auth/popup-closed-by-user"
+            ? "Sign-in window was closed. Click below to try again."
+            : (e?.message || "Google Sign-In failed. Please try again.");
+        btn.disabled = false;
+        btn.textContent = "Continue with Google";
+      }
     });
   </script>
 </body>
@@ -512,14 +598,18 @@ function buildOAuthCallbackHtml() {
 }
 
 /**
- * Interactive Google Sign-In via loopback HTTP callback server on 127.0.0.1.
+ * Interactive Google Sign-In via a loopback localhost Firebase Auth bridge page.
+ * Uses Firebase's pre-authorized auth handler (https://<projectId>.firebaseapp.com/__/auth/handler)
+ * in the user's real browser, avoiding both redirect_uri_mismatch and embedded-browser OAuth blocks.
  */
 async function startGoogleSignIn() {
   closeActiveOAuthServer();
 
-  if (!SERVER_CONFIG.apiKey || !SERVER_CONFIG.oauthClientId) {
+  if (!SERVER_CONFIG.apiKey || !SERVER_CONFIG.projectId) {
     throw new Error("AmarGuard cloud sign-in configuration is unavailable.");
   }
+
+  const authNonce = crypto.randomBytes(32).toString("hex");
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -532,13 +622,24 @@ async function startGoogleSignIn() {
     };
 
     const server = http.createServer((req, res) => {
-      if (req.url && req.url.startsWith("/callback")) {
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(buildOAuthCallbackHtml());
+      const reqUrl = new URL(req.url || "/", "http://localhost");
+
+      if (reqUrl.pathname === "/auth" && req.method === "GET") {
+        const suppliedNonce = reqUrl.searchParams.get("nonce") || "";
+        if (!timingSafeEqualStrings(suppliedNonce, authNonce)) {
+          res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Invalid sign-in session. Please click Sign in with Google in AmarGuard again.");
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(buildOAuthBridgeHtml(authNonce));
         return;
       }
 
-      if (req.url === "/token" && req.method === "POST") {
+      if (reqUrl.pathname === "/complete" && req.method === "POST") {
         let body = "";
         req.on("data", (chunk) => {
           body += chunk;
@@ -547,52 +648,27 @@ async function startGoogleSignIn() {
         req.on("end", async () => {
           try {
             const payload = JSON.parse(body || "{}");
-            if (payload.oauthError) {
-              const reason =
-                payload.oauthError === "access_denied"
-                  ? "Google Sign-In was cancelled."
-                  : `Google Sign-In error: ${payload.oauthDesc || payload.oauthError}`;
-              res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
-              res.end(reason);
-              finish(new Error(reason));
+            if (!timingSafeEqualStrings(payload.nonce, authNonce)) {
+              res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end("Invalid sign-in session.");
               return;
             }
-            const googleIdToken = payload.idToken;
-            if (!googleIdToken) {
-              const reason = "Google did not return an ID token. Please try signing in again.";
-              res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
-              res.end(reason);
-              finish(new Error(reason));
-              return;
+            const idToken = typeof payload.idToken === "string" ? payload.idToken.trim() : "";
+            const refreshToken = typeof payload.refreshToken === "string" ? payload.refreshToken.trim() : "";
+            if (!idToken || !refreshToken) {
+              throw new Error("Missing Firebase authentication tokens. Please try again.");
             }
 
-            const port = server.address()?.port || PREFERRED_OAUTH_PORT;
-            const requestUri = `http://127.0.0.1:${port}/callback`;
-            const authRes = await fetchWithTimeout(
-              `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  postBody: `id_token=${encodeURIComponent(googleIdToken)}&providerId=google.com`,
-                  requestUri,
-                  returnIdpCredential: true,
-                  returnSecureToken: true,
-                }),
-              }
-            );
-            const data = await safeJson(authRes);
-            if (!authRes.ok) {
-              throw new Error(data?.error?.message || "Firebase Google Sign-In failed");
-            }
+            // Independently verify the Firebase ID token and read authoritative account info
+            const verifiedUser = await verifyFirebaseIdToken(idToken);
 
             appState.session = {
-              uid: data.localId,
-              email: data.email || "",
-              displayName: data.displayName || data.fullName || "AmarGuard User",
-              idToken: data.idToken,
-              refreshToken: data.refreshToken,
-              expiresAtMs: Date.now() + Number(data.expiresIn || 3600) * 1000 - 60_000,
+              uid: verifiedUser.uid,
+              email: verifiedUser.email,
+              displayName: verifiedUser.displayName,
+              idToken,
+              refreshToken,
+              expiresAtMs: Date.now() + 55 * 60 * 1000,
             };
             appState.syncError = null;
             saveState(appState);
@@ -636,15 +712,8 @@ async function startGoogleSignIn() {
 
     listenOnLoopback(server, PREFERRED_OAUTH_PORT)
       .then((port) => {
-        const redirectUri = `http://127.0.0.1:${port}/callback`;
-        const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-        url.searchParams.set("client_id", SERVER_CONFIG.oauthClientId);
-        url.searchParams.set("response_type", "id_token");
-        url.searchParams.set("redirect_uri", redirectUri);
-        url.searchParams.set("scope", "openid email profile");
-        url.searchParams.set("nonce", crypto.randomUUID());
-        url.searchParams.set("prompt", "select_account");
-        return shell.openExternal(url.toString());
+        const bridgeUrl = `http://localhost:${port}/auth?nonce=${encodeURIComponent(authNonce)}`;
+        return shell.openExternal(bridgeUrl);
       })
       .catch((err) => {
         finish(new Error(`Unable to open browser for Google Sign-In: ${err?.message || err}`));

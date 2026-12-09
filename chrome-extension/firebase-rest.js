@@ -51,6 +51,76 @@ export function buildWebRuleDocId(ruleType, pattern) {
 }
 
 /**
+ * Start a Google OAuth 2.0 authorization code flow through Firebase Identity Toolkit.
+ * Uses Firebase's own authorized redirect URI (https://<projectId>.firebaseapp.com/__/auth/handler),
+ * preventing redirect_uri_mismatch across unpacked and Web Store Chrome Extensions.
+ */
+export async function createGoogleAuthUri(apiKey, continueUri) {
+  const res = await fetchWithTimeout(
+    `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerId: "google.com",
+        continueUri,
+        authFlowType: "CODE_FLOW",
+        oauthScope: "openid email profile",
+        customParameter: { prompt: "select_account" },
+      }),
+    }
+  );
+  const data = await safeJson(res);
+  if (!res.ok || !data.authUri || !data.sessionId) {
+    throw new Error(data?.error?.message || "Could not start Google Sign-In.");
+  }
+  const parsed = new URL(data.authUri);
+  const host = parsed.hostname.toLowerCase();
+  if (
+    parsed.protocol !== "https:" ||
+    !(host === "accounts.google.com" || host.endsWith(".google.com") || host.endsWith(".firebaseapp.com"))
+  ) {
+    throw new Error("Received an unexpected Google Sign-In URL.");
+  }
+  return {
+    authUri: data.authUri,
+    sessionId: data.sessionId,
+  };
+}
+
+/**
+ * Exchange the redirected Firebase auth handler callback URL + sessionId for a Firebase Auth session.
+ */
+export async function signInWithAuthCallback(apiKey, requestUri, sessionId) {
+  const res = await fetchWithTimeout(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        requestUri,
+        sessionId,
+        returnIdpCredential: true,
+        returnSecureToken: true,
+      }),
+    }
+  );
+  const data = await safeJson(res);
+  if (!res.ok || !data.localId || !data.idToken || !data.refreshToken) {
+    throw new Error(data?.error?.message || "Firebase Google Sign-In failed");
+  }
+  return {
+    uid: data.localId,
+    email: data.email || "",
+    displayName: data.displayName || data.fullName || "AmarGuard User",
+    photoUrl: data.photoUrl || "",
+    idToken: data.idToken,
+    refreshToken: data.refreshToken,
+    expiresAtMs: Date.now() + Number(data.expiresIn || 3600) * 1000 - 60_000,
+  };
+}
+
+/**
  * Exchange a Google OAuth ID token for a Firebase Auth session (idToken + refreshToken + localId).
  */
 export async function signInWithGoogleIdToken(apiKey, googleIdToken, requestUri) {
