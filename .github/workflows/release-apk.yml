@@ -61,6 +61,7 @@ jobs:
       - name: Prepare signing keystore and build config files
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f .env.example ]; then
             printf "# Environment configuration\n" > .env.example
@@ -69,13 +70,17 @@ jobs:
             if echo "$GOOGLE_SERVICES_JSON" | grep -q "project_info"; then
               printf "%s" "$GOOGLE_SERVICES_JSON" > app/google-services.json
             else
-              echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+              printf "%s" "$GOOGLE_SERVICES_JSON" | tr -d '\r\n ' | base64 --decode > app/google-services.json
             fi
           fi
+          if [ ! -f debug.keystore ] && [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf "%s" "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+          fi
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
           fi
           if [ ! -f debug.keystore ]; then
+            echo "::warning::debug.keystore.base64 was not found in repository or DEBUG_KEYSTORE_BASE64 secret. Generating a temporary keystore — Google Sign-In on Android requires this keystore's SHA-1 to be registered in Firebase Console."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -85,6 +90,11 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          ACTIVE_SHA1="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F'SHA1: ' '/SHA1:/{print $2; exit}')"
+          echo "Active Android APK signing SHA-1: ${ACTIVE_SHA1}"
+          if [ "$ACTIVE_SHA1" != "1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C" ]; then
+            echo "::warning::APK SHA-1 (${ACTIVE_SHA1}) does not match the registered Firebase SHA-1 (1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C). Add DEBUG_KEYSTORE_BASE64 to GitHub Secrets or register this SHA-1 in Firebase Console."
           fi
 
       - name: Run unit tests and assemble APK

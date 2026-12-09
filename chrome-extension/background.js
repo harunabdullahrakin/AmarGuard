@@ -171,23 +171,69 @@ async function finalizeAuthCallback(pending, callbackUrl) {
   }
 }
 
+async function tryHandoffCallbackToDesktopApp(tabId, candidateUrl) {
+  const authHandlerUri = `https://${AMARGUARD_FIREBASE_CONFIG.projectId}.firebaseapp.com/__/auth/handler`;
+  if (!candidateUrl.startsWith(authHandlerUri)) return false;
+  let parsed;
+  try {
+    parsed = new URL(candidateUrl);
+  } catch {
+    return false;
+  }
+  const returnedState = parsed.searchParams.get("state") || "";
+  const hasCodeOrError = Boolean(parsed.searchParams.get("code") || parsed.searchParams.get("error"));
+  if (!returnedState || !hasCodeOrError) return false;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const res = await fetch("http://127.0.0.1:48155/auth/status", {
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const status = await res.json();
+    if (
+      status?.app === "AmarGuardDesktop" &&
+      status?.awaitingCallback === true &&
+      typeof status?.expectedState === "string" &&
+      status.expectedState.length > 0 &&
+      status.expectedState === returnedState
+    ) {
+      const handoffUrl = `http://127.0.0.1:48155/auth/callback?callbackUrl=${encodeURIComponent(candidateUrl)}`;
+      await chrome.tabs.update(tabId, { url: handoffUrl });
+      return true;
+    }
+  } catch {
+    // AmarGuard Desktop is not waiting for a sign-in callback right now
+  } finally {
+    clearTimeout(timer);
+  }
+  return false;
+}
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const candidateUrl = changeInfo.url || tab?.url;
   if (!candidateUrl) return;
+  const authHandlerUri = `https://${AMARGUARD_FIREBASE_CONFIG.projectId}.firebaseapp.com/__/auth/handler`;
+  if (!candidateUrl.startsWith(authHandlerUri)) return;
+  const hasParams =
+    candidateUrl.includes("code=") ||
+    candidateUrl.includes("error=") ||
+    candidateUrl.includes("state=");
+  if (!hasParams) return;
+
   getPendingAuth()
-    .then((pending) => {
-      if (!pending || !pending.authHandlerUri) return;
-      const matchesTab =
-        (pending.popupTabId != null && tabId === pending.popupTabId) ||
-        (pending.popupWindowId != null && tab?.windowId === pending.popupWindowId);
-      if (!matchesTab) return;
-      if (!candidateUrl.startsWith(pending.authHandlerUri)) return;
-      const hasParams =
-        candidateUrl.includes("code=") ||
-        candidateUrl.includes("error=") ||
-        candidateUrl.includes("state=");
-      if (!hasParams) return;
-      return finalizeAuthCallback(pending, candidateUrl);
+    .then(async (pending) => {
+      if (pending && pending.authHandlerUri) {
+        const matchesTab =
+          (pending.popupTabId != null && tabId === pending.popupTabId) ||
+          (pending.popupWindowId != null && tab?.windowId === pending.popupWindowId);
+        if (matchesTab && candidateUrl.startsWith(pending.authHandlerUri)) {
+          return finalizeAuthCallback(pending, candidateUrl);
+        }
+      }
+      return tryHandoffCallbackToDesktopApp(tabId, candidateUrl);
     })
     .catch(() => {});
 });

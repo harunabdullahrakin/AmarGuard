@@ -36,6 +36,14 @@
           <button id="signInBtn" class="btn primary full">Sign in with Google</button>
           <button id="skipSignInBtn" class="btn secondary full">Skip &amp; Use Locally (Offline Mode)</button>
         </div>
+        <div id="externalAuthBox" class="hidden" style="margin-top: 10px; text-align: left; display: flex; flex-direction: column; gap: 8px;">
+          <p id="externalAuthHint" class="muted small"></p>
+          <div id="externalPasteRow" class="inline-form hidden">
+            <input id="externalCallbackInput" type="text" placeholder="Paste final browser URL if it did not redirect automatically" />
+            <button id="completeExternalAuthBtn" class="btn primary">Complete</button>
+          </div>
+          <button id="cancelSignInBtn" class="btn secondary">Cancel Sign-In</button>
+        </div>
         <p id="authError" class="error hidden"></p>
       </section>
 

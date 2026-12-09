@@ -3,7 +3,10 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -63,6 +66,49 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@Suppress("DEPRECATION")
+private fun readInstalledApkSha1(context: Context): String? {
+    return runCatching {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo ?: return null
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES).signatures
+        }
+        val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    }.getOrNull()
+}
+
+private fun formatGoogleAuthError(context: Context, error: Throwable): String {
+    val raw = error.localizedMessage.orEmpty()
+    val lower = raw.lowercase()
+    if (
+        lower.contains("certificate hash") ||
+        lower.contains("cert_hash") ||
+        lower.contains("17028") ||
+        looksLikeSystemOrSha1Rejection(error)
+    ) {
+        val sha1 = readInstalledApkSha1(context)
+        return if (sha1 != null) {
+            "This APK's signing certificate ($sha1) is not registered for Google Sign-In on Firebase. Install an APK signed with the registered keystore (or add this SHA-1 in Firebase Console), or tap \"Skip & Use Locally\" below."
+        } else {
+            "APK signing certificate mismatch with Firebase. Reinstall from the latest signed build or tap \"Skip & Use Locally\" below."
+        }
+    }
+    return raw.ifBlank {
+        "Google sign-in could not complete. Check your internet connection or tap \"Skip & Use Locally\" below."
+    }
+}
+
 private fun looksLikeSystemOrSha1Rejection(error: Throwable): Boolean {
     val msg = error.message.orEmpty().lowercase()
     return msg.contains("16:") ||
@@ -73,6 +119,7 @@ private fun looksLikeSystemOrSha1Rejection(error: Throwable): Boolean {
         msg.contains("matching credential") ||
         msg.contains("sha") ||
         msg.contains("signature") ||
+        msg.contains("certificate") ||
         msg.contains("not configured") ||
         msg.contains("server client")
 }
@@ -228,7 +275,7 @@ fun onGoogleSignInClicked(
             runBrowserFallback(activity, auth, onAuthSuccess, onAuthError)
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Try browser sign-in or continue offline.")
+            onAuthError(formatGoogleAuthError(activity, e))
         }
     }
 }
@@ -270,10 +317,7 @@ private suspend fun runBrowserFallback(
         }
     } catch (e: Exception) {
         Log.e(TAG, "Google browser OAuth sign-in failed", e)
-        onAuthError(
-            e.localizedMessage
-                ?: "Google sign-in could not complete. Check your internet connection or continue offline."
-        )
+        onAuthError(formatGoogleAuthError(activity, e))
     }
 }
 

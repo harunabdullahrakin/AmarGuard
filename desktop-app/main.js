@@ -126,13 +126,15 @@ const ALLOWED_EXT_COOLDOWNS = new Set([15, 60, 360, 1440]);
 const CHROME_EXT_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
 const NETWORK_TIMEOUT_MS = 15_000;
 const OAUTH_TIMEOUT_MS = 180_000;
+const PREFERRED_OAUTH_PORT = 48155;
 
 let mainWindow = null;
 let syncTimer = null;
 let processGuardTimer = null;
 let activeSyncPromise = null;
-let activeOAuthWindow = null;
+let activeOAuthServer = null;
 let activeOAuthTimer = null;
+let pendingExternalAuth = null;
 
 // Global crash guards so transient network/FS errors never kill the desktop app
 process.on("uncaughtException", (err) => {
@@ -273,6 +275,12 @@ function publicState(state = appState) {
     lockedApps: Array.isArray(state.lockedApps) ? state.lockedApps : [],
     devices: Array.isArray(state.devices) ? state.devices : [],
     extensionLock: sanitizeExtensionLock(state.extensionLock),
+    pendingAuth: pendingExternalAuth
+      ? {
+          mode: pendingExternalAuth.mode,
+          browserOpened: true,
+        }
+      : null,
     lastSyncedAtMs: state.lastSyncedAtMs || 0,
     hostsStatus: state.hostsStatus || "Ready",
     syncError: state.syncError || null,
@@ -474,28 +482,80 @@ function closeActiveOAuthServer() {
     clearTimeout(activeOAuthTimer);
     activeOAuthTimer = null;
   }
-  if (activeOAuthWindow && !activeOAuthWindow.isDestroyed()) {
+  if (activeOAuthServer) {
     try {
-      activeOAuthWindow.close();
+      activeOAuthServer.close();
     } catch {
       // ignore
     }
+    activeOAuthServer = null;
   }
-  activeOAuthWindow = null;
+  pendingExternalAuth = null;
 }
 
-function resolveStandardBrowserUserAgent() {
-  const chromeVersion = process.versions?.chrome || "134.0.0.0";
-  if (process.platform === "darwin") {
-    return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
-  }
-  if (process.platform === "linux") {
-    return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
-  }
-  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+function escapeHtml(text) {
+  return String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
-async function createFirebaseGoogleAuthUri(authHandlerUri) {
+function sendLoopbackHtml(res, statusCode, title, subtitle, isError = false) {
+  const accent = isError ? "#ef4444" : "#00d492";
+  const safeTitle = escapeHtml(title);
+  const safeSubtitle = escapeHtml(subtitle);
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeTitle} — AmarGuard</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#130d0a;color:#fff7f2;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;padding:24px;}
+    .card{max-width:440px;width:100%;background:#1b130e;border:1px solid #3a291f;border-radius:20px;padding:30px;text-align:center;}
+    .badge{display:inline-block;padding:6px 14px;border-radius:999px;font-size:12px;font-weight:700;color:${accent};border:1px solid ${accent};margin-bottom:14px;}
+    h1{font-size:21px;margin:0 0 10px;}
+    p{color:#b59a8a;font-size:14px;line-height:1.5;margin:0;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">${isError ? "SIGN-IN ISSUE" : "AMARGUARD SYNCED"}</div>
+    <h1>${safeTitle}</h1>
+    <p>${safeSubtitle}</p>
+  </div>
+</body>
+</html>`;
+  res.writeHead(statusCode, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+  });
+  res.end(html);
+}
+
+function sendLoopbackJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function extractOAuthStateFromUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.searchParams.get("state") || new URLSearchParams(parsed.hash.slice(1)).get("state") || "";
+  } catch {
+    return "";
+  }
+}
+
+async function createFirebaseGoogleAuthUri(continueUri) {
   const res = await fetchWithTimeout(
     `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
     {
@@ -503,7 +563,7 @@ async function createFirebaseGoogleAuthUri(authHandlerUri) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         providerId: "google.com",
-        continueUri: authHandlerUri,
+        continueUri,
         authFlowType: "CODE_FLOW",
         oauthScope: "openid email profile",
         customParameter: { prompt: "select_account" },
@@ -512,7 +572,9 @@ async function createFirebaseGoogleAuthUri(authHandlerUri) {
   );
   const data = await safeJson(res);
   if (!res.ok || !data.authUri || !data.sessionId) {
-    throw new Error(data?.error?.message || "Could not start Google Sign-In.");
+    const err = new Error(data?.error?.message || "Could not start Google Sign-In.");
+    err.firebaseCode = String(data?.error?.message || "");
+    throw err;
   }
   const parsed = new URL(data.authUri);
   const host = parsed.hostname.toLowerCase();
@@ -522,7 +584,11 @@ async function createFirebaseGoogleAuthUri(authHandlerUri) {
   ) {
     throw new Error("Received an unexpected Google Sign-In URL.");
   }
-  return { authUri: data.authUri, sessionId: data.sessionId };
+  return {
+    authUri: data.authUri,
+    sessionId: data.sessionId,
+    expectedState: extractOAuthStateFromUrl(data.authUri),
+  };
 }
 
 async function signInWithFirebaseAuthCallback(requestUri, sessionId) {
@@ -553,10 +619,105 @@ async function signInWithFirebaseAuthCallback(requestUri, sessionId) {
   };
 }
 
+function startLoopbackServer(onRequest) {
+  return new Promise((resolve, reject) => {
+    const tryListen = (port, allowFallback) => {
+      const server = http.createServer(onRequest);
+      server.once("error", (err) => {
+        if (allowFallback && (err.code === "EADDRINUSE" || err.code === "EACCES")) {
+          tryListen(0, false);
+          return;
+        }
+        reject(err);
+      });
+      server.listen(port, "127.0.0.1", () => {
+        const addr = server.address();
+        resolve({ server, port: addr.port });
+      });
+    };
+    tryListen(PREFERRED_OAUTH_PORT, true);
+  });
+}
+
+async function completePendingExternalAuth(candidateCallbackUrl) {
+  const pending = pendingExternalAuth;
+  if (!pending) {
+    throw new Error("No active sign-in session. Click Sign in with Google first.");
+  }
+  if (pending.completing) {
+    throw new Error("Sign-in is already finishing...");
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(String(candidateCallbackUrl || "").trim());
+  } catch {
+    throw new Error("Paste the complete callback URL from your browser address bar.");
+  }
+
+  const allowedPrefix = pending.continueUri;
+  if (!parsed.toString().startsWith(allowedPrefix)) {
+    throw new Error("Callback URL does not match the active AmarGuard sign-in session.");
+  }
+
+  const fragmentParams = new URLSearchParams(parsed.hash.slice(1));
+  const oauthError = parsed.searchParams.get("error") || fragmentParams.get("error");
+  if (oauthError) {
+    const reason =
+      oauthError === "access_denied"
+        ? "Google Sign-In was cancelled."
+        : `Google Sign-In error: ${oauthError}`;
+    pending.reject(new Error(reason));
+    throw new Error(reason);
+  }
+
+  const returnedState = parsed.searchParams.get("state") || fragmentParams.get("state") || "";
+  if (pending.expectedState && returnedState !== pending.expectedState) {
+    throw new Error("Sign-in state mismatch. Please start a fresh Google Sign-In.");
+  }
+
+  const hasAuthCode = Boolean(parsed.searchParams.get("code") || fragmentParams.get("code"));
+  if (!hasAuthCode) {
+    throw new Error("Callback URL is missing the Google authorization code.");
+  }
+
+  pending.completing = true;
+  try {
+    const session = await signInWithFirebaseAuthCallback(parsed.toString(), pending.sessionId);
+    appState.session = session;
+    appState.localMode = false;
+    appState.syncError = null;
+    saveState(appState);
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+
+    try {
+      await syncFromCloud();
+    } catch (syncErr) {
+      appState.syncError = syncErr?.message || "Signed in, waiting for cloud sync.";
+      broadcastState();
+    }
+
+    pending.resolve(appState.session);
+    return appState;
+  } catch (err) {
+    pending.completing = false;
+    throw err;
+  }
+}
+
 /**
- * Interactive Google Sign-In using Firebase Identity Toolkit (accounts:createAuthUri + signInWithIdp)
- * with Firebase's authorized handler URI (https://<projectId>.firebaseapp.com/__/auth/handler).
- * Does not require localhost in Firebase Authorized Domains and prevents redirect_uri_mismatch.
+ * External System Browser Google Sign-In (RFC 8252).
+ * Always opens the user's real default browser (Chrome, Edge, Firefox) via shell.openExternal
+ * so users never enter Google credentials inside an embedded app window.
+ *
+ * Tier 1: Direct loopback redirect (127.0.0.1 / localhost) when authorized on Firebase.
+ * Tier 2: Firebase hosted auth handler in the user's external browser with automatic
+ *         state-verified loopback handoff from the AmarGuard Chrome Extension (or manual URL paste).
  */
 async function startGoogleSignIn() {
   closeActiveOAuthServer();
@@ -565,125 +726,141 @@ async function startGoogleSignIn() {
     throw new Error("AmarGuard cloud sign-in configuration is unavailable.");
   }
 
-  const authHandlerUri = `https://${SERVER_CONFIG.projectId}.firebaseapp.com/__/auth/handler`;
-  const { authUri, sessionId } = await createFirebaseGoogleAuthUri(authHandlerUri);
+  const { server, port } = await startLoopbackServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+
+      if (req.method === "GET" && reqUrl.pathname === "/auth/status") {
+        sendLoopbackJson(res, 200, {
+          app: "AmarGuardDesktop",
+          awaitingCallback: Boolean(pendingExternalAuth && !pendingExternalAuth.completing),
+          expectedState: pendingExternalAuth?.expectedState || "",
+        });
+        return;
+      }
+
+      if (req.method === "GET" && reqUrl.pathname === "/auth/callback") {
+        if (!pendingExternalAuth) {
+          sendLoopbackHtml(
+            res,
+            400,
+            "Sign-In Session Expired",
+            "Please return to AmarGuard and click Sign in with Google again.",
+            true
+          );
+          return;
+        }
+
+        const forwardedUrl = reqUrl.searchParams.get("callbackUrl");
+        const candidateUrl = forwardedUrl
+          ? forwardedUrl
+          : `${pendingExternalAuth.continueUri}${reqUrl.search || ""}`;
+
+        try {
+          await completePendingExternalAuth(candidateUrl);
+          sendLoopbackHtml(
+            res,
+            200,
+            "Signed in to AmarGuard",
+            "Your Google account is now connected. You can close this browser tab and return to AmarGuard."
+          );
+        } catch (err) {
+          sendLoopbackHtml(
+            res,
+            400,
+            "Could Not Complete Sign-In",
+            err?.message || "Please return to AmarGuard and try again.",
+            true
+          );
+        }
+        return;
+      }
+
+      sendLoopbackHtml(
+        res,
+        404,
+        "AmarGuard Sign-In Listener",
+        "Return to AmarGuard to complete Google Sign-In.",
+        true
+      );
+    } catch {
+      res.writeHead(500);
+      res.end("Internal error");
+    }
+  });
+  activeOAuthServer = server;
+
+  let authInit = null;
+  let continueUri = "";
+  let mode = "loopback";
+
+  // Tier 1: Try direct loopback redirect (works automatically in every browser once authorized in Firebase)
+  const loopbackCandidates = [
+    `http://127.0.0.1:${port}/auth/callback`,
+    `http://localhost:${port}/auth/callback`,
+  ];
+  for (const candidate of loopbackCandidates) {
+    try {
+      authInit = await createFirebaseGoogleAuthUri(candidate);
+      continueUri = candidate;
+      mode = "loopback";
+      break;
+    } catch (err) {
+      const code = String(err?.firebaseCode || err?.message || "").toUpperCase();
+      if (!code.includes("UNAUTHORIZED_DOMAIN") && !code.includes("INVALID_CONTINUE_URI")) {
+        closeActiveOAuthServer();
+        throw err;
+      }
+    }
+  }
+
+  // Tier 2: External browser via Firebase's built-in authorized handler + automatic Chrome extension loopback handoff
+  if (!authInit) {
+    const firebaseHandler = `https://${SERVER_CONFIG.projectId}.firebaseapp.com/__/auth/handler`;
+    try {
+      authInit = await createFirebaseGoogleAuthUri(firebaseHandler);
+      continueUri = firebaseHandler;
+      mode = "external_bridge";
+    } catch (err) {
+      closeActiveOAuthServer();
+      throw err;
+    }
+  }
 
   return new Promise((resolve, reject) => {
     let settled = false;
-    let handlingCallback = false;
-
-    const finish = (err, value) => {
+    const safeResolve = (val) => {
       if (settled) return;
       settled = true;
       closeActiveOAuthServer();
-      if (err) reject(err);
-      else resolve(value);
+      broadcastState();
+      resolve(val);
+    };
+    const safeReject = (err) => {
+      if (settled) return;
+      settled = true;
+      closeActiveOAuthServer();
+      broadcastState();
+      reject(err);
     };
 
-    const authWin = new BrowserWindow({
-      width: 520,
-      height: 680,
-      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-      modal: false,
-      autoHideMenuBar: true,
-      title: "Sign in with Google — AmarGuard",
-      icon: path.join(__dirname, "assets", "icon.png"),
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true,
-        sandbox: true,
-        partition: "persist:amarguard-auth",
-      },
-    });
-    activeOAuthWindow = authWin;
-
-    const handleCallbackUrl = async (candidateUrl) => {
-      if (handlingCallback || settled) return false;
-      if (!candidateUrl || !candidateUrl.startsWith(authHandlerUri)) return false;
-      const hasParams =
-        candidateUrl.includes("code=") ||
-        candidateUrl.includes("error=") ||
-        candidateUrl.includes("state=");
-      if (!hasParams) return false;
-
-      handlingCallback = true;
-      try {
-        const parsed = new URL(candidateUrl);
-        const fragmentParams = new URLSearchParams(parsed.hash.slice(1));
-        const oauthError = parsed.searchParams.get("error") || fragmentParams.get("error");
-        if (oauthError) {
-          const reason =
-            oauthError === "access_denied"
-              ? "Google Sign-In was cancelled."
-              : `Google Sign-In error: ${oauthError}`;
-          finish(new Error(reason));
-          return true;
-        }
-
-        const session = await signInWithFirebaseAuthCallback(candidateUrl, sessionId);
-        appState.session = session;
-        appState.localMode = false;
-        appState.syncError = null;
-        saveState(appState);
-
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
-        }
-
-        try {
-          await syncFromCloud();
-        } catch (syncErr) {
-          appState.syncError = syncErr?.message || "Signed in, waiting for cloud sync.";
-          broadcastState();
-        }
-        finish(null, appState.session);
-      } catch (err) {
-        finish(new Error(err?.message || "Google Sign-In failed. Please try again."));
-      }
-      return true;
+    pendingExternalAuth = {
+      sessionId: authInit.sessionId,
+      expectedState: authInit.expectedState,
+      continueUri,
+      mode,
+      completing: false,
+      resolve: safeResolve,
+      reject: safeReject,
     };
-
-    authWin.webContents.setWindowOpenHandler(({ url }) => {
-      if (url && /^https:\/\//i.test(url)) {
-        authWin.loadURL(url, { userAgent: resolveStandardBrowserUserAgent() }).catch(() => {});
-      }
-      return { action: "deny" };
-    });
-
-    authWin.webContents.on("will-redirect", (event, nextUrl) => {
-      if (nextUrl && nextUrl.startsWith(authHandlerUri)) {
-        event.preventDefault();
-        handleCallbackUrl(nextUrl);
-      }
-    });
-
-    authWin.webContents.on("will-navigate", (event, nextUrl) => {
-      if (nextUrl && nextUrl.startsWith(authHandlerUri)) {
-        event.preventDefault();
-        handleCallbackUrl(nextUrl);
-      }
-    });
-
-    authWin.webContents.on("did-navigate", (_event, nextUrl) => {
-      if (nextUrl && nextUrl.startsWith(authHandlerUri)) {
-        handleCallbackUrl(nextUrl);
-      }
-    });
-
-    authWin.on("closed", () => {
-      if (!settled && !handlingCallback) {
-        finish(new Error("Google Sign-In was cancelled."));
-      }
-    });
+    broadcastState();
 
     activeOAuthTimer = setTimeout(() => {
-      finish(new Error("Sign-in timed out. Please click Sign in with Google again."));
+      safeReject(new Error("Sign-in timed out. Please click Sign in with Google again."));
     }, OAUTH_TIMEOUT_MS);
 
-    authWin.loadURL(authUri, { userAgent: resolveStandardBrowserUserAgent() }).catch((err) => {
-      finish(new Error(`Unable to load Google Sign-In: ${err?.message || err}`));
+    shell.openExternal(authInit.authUri).catch((err) => {
+      safeReject(new Error(`Could not open your default browser: ${err?.message || err}`));
     });
   });
 }
@@ -1078,6 +1255,21 @@ safeHandle("amarguard:getState", () => appState);
 
 safeHandle("amarguard:signIn", async () => {
   await startGoogleSignIn();
+  return appState;
+});
+
+safeHandle("amarguard:completeExternalSignIn", async (_evt, callbackUrl) => {
+  await completePendingExternalAuth(callbackUrl);
+  return appState;
+});
+
+safeHandle("amarguard:cancelSignIn", () => {
+  if (pendingExternalAuth) {
+    pendingExternalAuth.reject(new Error("Google Sign-In was cancelled."));
+  } else {
+    closeActiveOAuthServer();
+    broadcastState();
+  }
   return appState;
 });
 

@@ -7,6 +7,12 @@ const signOutBtn = document.getElementById("signOutBtn");
 const headerSignInBtn = document.getElementById("headerSignInBtn");
 const signInBtn = document.getElementById("signInBtn");
 const skipSignInBtn = document.getElementById("skipSignInBtn");
+const externalAuthBox = document.getElementById("externalAuthBox");
+const externalAuthHint = document.getElementById("externalAuthHint");
+const externalPasteRow = document.getElementById("externalPasteRow");
+const externalCallbackInput = document.getElementById("externalCallbackInput");
+const completeExternalAuthBtn = document.getElementById("completeExternalAuthBtn");
+const cancelSignInBtn = document.getElementById("cancelSignInBtn");
 const authError = document.getElementById("authError");
 const actionError = document.getElementById("actionError");
 const webRuleError = document.getElementById("webRuleError");
@@ -102,8 +108,28 @@ function renderState(state) {
     shieldPill.textContent = "SIGN IN";
     shieldPill.classList.remove("active");
     syncMeta.textContent = "Sign in with Google or continue locally";
+    if (state.pendingAuth?.browserOpened) {
+      externalAuthBox.classList.remove("hidden");
+      if (state.pendingAuth.mode === "loopback") {
+        externalAuthHint.textContent =
+          "Finish signing in inside your default browser. It will redirect back to AmarGuard automatically.";
+        externalPasteRow.classList.add("hidden");
+      } else {
+        externalAuthHint.textContent =
+          "Opened Google Sign-In in your default browser. If you have the AmarGuard Chrome Extension installed, it will redirect back automatically. Otherwise, copy the final address bar URL after signing in and paste it below.";
+        externalPasteRow.classList.remove("hidden");
+      }
+    } else {
+      externalAuthBox.classList.add("hidden");
+      externalPasteRow.classList.add("hidden");
+      externalCallbackInput.value = "";
+    }
     return;
   }
+
+  externalAuthBox.classList.add("hidden");
+  externalPasteRow.classList.add("hidden");
+  externalCallbackInput.value = "";
 
   authView.classList.add("hidden");
   dashboardView.classList.remove("hidden");
@@ -272,7 +298,7 @@ function renderState(state) {
 signInBtn.onclick = async () => {
   showError(authError, "");
   signInBtn.disabled = true;
-  signInBtn.textContent = "Opening Google Sign-In...";
+  signInBtn.textContent = "Waiting for your browser...";
   try {
     const res = await window.amarGuardApi.signIn();
     unwrapResponse(res, authError);
@@ -281,6 +307,35 @@ signInBtn.onclick = async () => {
   } finally {
     signInBtn.disabled = false;
     signInBtn.textContent = "Sign in with Google";
+  }
+};
+
+completeExternalAuthBtn.onclick = async () => {
+  showError(authError, "");
+  const pasted = externalCallbackInput.value.trim();
+  if (!pasted) return;
+  completeExternalAuthBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.completeExternalSignIn(pasted);
+    if (unwrapResponse(res, authError)) {
+      externalCallbackInput.value = "";
+    }
+  } catch (err) {
+    showError(authError, err);
+  } finally {
+    completeExternalAuthBtn.disabled = false;
+  }
+};
+
+cancelSignInBtn.onclick = async () => {
+  cancelSignInBtn.disabled = true;
+  try {
+    const res = await window.amarGuardApi.cancelSignIn();
+    unwrapResponse(res);
+  } catch (err) {
+    showError(authError, err);
+  } finally {
+    cancelSignInBtn.disabled = false;
   }
 };
 
