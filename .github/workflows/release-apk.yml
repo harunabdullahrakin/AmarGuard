@@ -37,7 +37,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Accept Android SDK licenses and ensure SDK 36
+      - name: Accept Android SDK licenses and ensure SDK 36.1
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -45,7 +45,8 @@ jobs:
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1" || true
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
           fi
 
       - name: Set up Gradle
@@ -53,8 +54,20 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Generate debug keystore if missing
+      - name: Prepare signing keystore and build config files
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
+          if [ ! -f .env.example ]; then
+            printf "# Environment configuration\n" > .env.example
+          fi
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            if echo "$GOOGLE_SERVICES_JSON" | grep -q "project_info"; then
+              printf "%s" "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            else
+              echo "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json
+            fi
+          fi
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -71,9 +84,9 @@ jobs:
         run: |
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --stacktrace
+            ./gradlew :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
           else
-            gradle :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --stacktrace
+            gradle :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
           fi
 
       - name: Prepare Android APK asset

@@ -1,6 +1,6 @@
 # AmarGuard Desktop (Windows, macOS & Linux)
 
-Cross-platform desktop companion for **AmarGuard**. Connects to the same Firebase project (`gen-lang-client-0498950922`) and named Firestore database (`ai-studio-android-selfguar-0ef93a61-639b-4481-9c31-25c5d7b985ea`) as the AmarGuard Android app and Chrome Extension.
+Cross-platform desktop companion for **AmarGuard**. Connects to the same Firebase Auth & Cloud Firestore backend as the AmarGuard Android app and Chrome Extension so your rules stay synced across every device.
 
 ## Supported Platforms & Release Downloads
 

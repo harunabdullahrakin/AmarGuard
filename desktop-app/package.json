@@ -15,7 +15,7 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.aistudio.amarguard.desktop",
+    "appId": "com.amarguard.desktop",
     "productName": "AmarGuard",
     "icon": "assets/icon.png",
     "directories": {
