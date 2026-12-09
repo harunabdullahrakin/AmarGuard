@@ -11,14 +11,35 @@
     blockSnapchatSpotlight: false,
   };
 
+  let scheduledTimer = null;
+
+  function isExtensionAlive() {
+    try {
+      return Boolean(chrome?.runtime?.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function redirectBlocked(reason) {
+    if (!isExtensionAlive()) return;
+    try {
+      window.location.replace(
+        chrome.runtime.getURL(`blocked.html?reason=${encodeURIComponent(reason)}`)
+      );
+    } catch {
+      // Ignore invalidated extension context during reload
+    }
+  }
+
   function enforceDomFilters() {
-    if (!activeSettings.shieldEnabled) return;
+    if (!activeSettings.shieldEnabled || !isExtensionAlive()) return;
     const host = window.location.hostname.toLowerCase();
     const path = window.location.pathname.toLowerCase();
 
     if (host.includes("youtube.com") && activeSettings.blockYoutubeShorts) {
       if (path.startsWith("/shorts")) {
-        window.location.replace(chrome.runtime.getURL("blocked.html?reason=YouTube+Shorts"));
+        redirectBlocked("YouTube Shorts");
         return;
       }
       document
@@ -30,7 +51,7 @@
 
     if (host.includes("instagram.com") && activeSettings.blockInstagramReels) {
       if (path.startsWith("/reels") || path.startsWith("/reel/")) {
-        window.location.replace(chrome.runtime.getURL("blocked.html?reason=Instagram+Reels"));
+        redirectBlocked("Instagram Reels");
         return;
       }
       document.querySelectorAll('a[href*="/reels"], a[href*="/reel/"]').forEach((el) => {
@@ -40,7 +61,7 @@
 
     if (host.includes("facebook.com") && activeSettings.blockFacebookReels) {
       if (path.startsWith("/reel")) {
-        window.location.replace(chrome.runtime.getURL("blocked.html?reason=Facebook+Reels"));
+        redirectBlocked("Facebook Reels");
         return;
       }
       document.querySelectorAll('a[href*="/reel"]').forEach((el) => {
@@ -49,20 +70,41 @@
     }
   }
 
-  chrome.storage.local.get(["syncedProfile"], ({ syncedProfile }) => {
-    if (syncedProfile) {
-      activeSettings = { ...activeSettings, ...syncedProfile };
-    }
-    enforceDomFilters();
-  });
-
-  chrome.storage.onChanged.addListener((changes) => {
-    if (changes.syncedProfile?.newValue) {
-      activeSettings = { ...activeSettings, ...changes.syncedProfile.newValue };
+  function scheduleEnforce() {
+    if (scheduledTimer) return;
+    scheduledTimer = setTimeout(() => {
+      scheduledTimer = null;
       enforceDomFilters();
-    }
-  });
+    }, 150);
+  }
 
-  const observer = new MutationObserver(() => enforceDomFilters());
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  if (isExtensionAlive()) {
+    chrome.storage.local.get(["syncedProfile"], ({ syncedProfile }) => {
+      if (syncedProfile) {
+        activeSettings = { ...activeSettings, ...syncedProfile };
+      }
+      enforceDomFilters();
+    });
+
+    chrome.storage.onChanged.addListener((changes) => {
+      if (changes.syncedProfile?.newValue) {
+        activeSettings = { ...activeSettings, ...changes.syncedProfile.newValue };
+        enforceDomFilters();
+      }
+    });
+  }
+
+  window.addEventListener("popstate", scheduleEnforce);
+  window.addEventListener("yt-navigate-finish", scheduleEnforce);
+
+  const observer = new MutationObserver(() => {
+    if (!isExtensionAlive()) {
+      observer.disconnect();
+      return;
+    }
+    scheduleEnforce();
+  });
+  if (document.documentElement) {
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
 })();

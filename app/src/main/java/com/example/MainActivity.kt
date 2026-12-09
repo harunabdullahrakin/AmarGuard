@@ -184,7 +184,11 @@ private fun SelfGuardAuthGate(
     requestedWidgetTab: String?,
     onConsumeWidgetTab: () -> Unit
 ) {
-    val firebaseAuth = remember { Firebase.auth }
+    val firebaseAuth = remember { runCatching { Firebase.auth }.getOrNull() }
+    if (firebaseAuth == null) {
+        AuthScreen(onAuthSuccess = {})
+        return
+    }
     val currentUser by firebaseAuth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = firebaseAuth.currentUser)
 

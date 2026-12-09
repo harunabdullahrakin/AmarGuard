@@ -23,17 +23,15 @@
         padding: 36px 28px;
         box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
       }
-      .badge {
-        width: 64px;
-        height: 64px;
+      .logo-img {
+        width: 72px;
+        height: 72px;
         margin: 0 auto 18px;
-        border-radius: 18px;
-        background: linear-gradient(135deg, #ff7a2f, #d8530a);
-        color: #130d0a;
-        font-weight: 900;
-        font-size: 24px;
-        display: grid;
-        place-items: center;
+        border-radius: 20px;
+        object-fit: cover;
+        display: block;
+        border: 1px solid #4a3528;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
       }
       h1 {
         margin: 0 0 10px;
@@ -57,7 +55,7 @@
   </head>
   <body>
     <div class="card">
-      <div class="badge">AG</div>
+      <img src="icons/icon128.png" alt="AmarGuard" class="logo-img" />
       <h1>Protected by AmarGuard</h1>
       <p>This page is blocked by your synced multi-device focus shield. Stay locked in on what matters.</p>
       <div id="reason" class="reason">Focus Shield Active</div>

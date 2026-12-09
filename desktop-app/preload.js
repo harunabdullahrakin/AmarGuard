@@ -2,7 +2,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("amarGuardApi", {
   getState: () => ipcRenderer.invoke("amarguard:getState"),
-  saveConfig: (config) => ipcRenderer.invoke("amarguard:saveConfig", config),
   signIn: () => ipcRenderer.invoke("amarguard:signIn"),
   signOut: () => ipcRenderer.invoke("amarguard:signOut"),
   syncNow: () => ipcRenderer.invoke("amarguard:syncNow"),
@@ -11,5 +10,9 @@ contextBridge.exposeInMainWorld("amarGuardApi", {
   deleteWebRule: (docId) => ipcRenderer.invoke("amarguard:deleteWebRule", docId),
   lockDesktopApp: (proc, label) => ipcRenderer.invoke("amarguard:lockDesktopApp", proc, label),
   unlockDesktopApp: (docId) => ipcRenderer.invoke("amarguard:unlockDesktopApp", docId),
-  onStateUpdated: (cb) => ipcRenderer.on("amarguard:state", (_evt, data) => cb(data)),
+  onStateUpdated: (cb) => {
+    const listener = (_evt, data) => cb(data);
+    ipcRenderer.on("amarguard:state", listener);
+    return () => ipcRenderer.removeListener("amarguard:state", listener);
+  },
 });

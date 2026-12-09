@@ -37,4 +37,9 @@ npm run build:mac
 npm run build:linux
 ```
 
-> **Google OAuth Setup**: Make sure your Google OAuth Client ID allows loopback `http://127.0.0.1` redirects (standard for Desktop OAuth clients in Google Cloud Console).
+## Built-In Cloud Sync & Self-Hosting Overrides
+
+AmarGuard Desktop ships preconfigured with its default cloud server—just launch the app and click **Sign in with Google**.
+
+To build against your own Firebase server, copy the root `.env.example` to `.env` (or set `AMARGUARD_FIREBASE_PROJECT_ID`, `AMARGUARD_FIRESTORE_DATABASE_ID`, `AMARGUARD_FIREBASE_WEB_API_KEY`, and `AMARGUARD_GOOGLE_OAUTH_CLIENT_ID` in GitHub Actions Secrets).
+

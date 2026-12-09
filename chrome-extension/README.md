@@ -8,14 +8,11 @@ Blocks synced websites, IP addresses, keywords, YouTube Shorts, Instagram Reels,
 2. Open `chrome://extensions` in Google Chrome.
 3. Enable **Developer mode** (top-right toggle).
 4. Click **Load unpacked** and select the extracted folder (containing `manifest.json`).
-5. Click the **AmarGuard** toolbar icon, enter your Firebase Web API Key (from Firebase Console → Project Settings → General), and click **Sign in with Google** using the same Google account as your Android/Desktop app.
+5. Click the **AmarGuard** toolbar icon and click **Sign in with Google** using the same Google account as your Android/Desktop app—no manual API key setup required.
 
-## Google OAuth Redirect URI Setup
+## Self-Hosting / Custom Firebase Project
 
-1. Open `chrome://extensions` and copy your AmarGuard Extension ID (e.g., `abcdefghijklmnop...`).
-2. In **Google Cloud Console → APIs & Services → Credentials**, open your OAuth 2.0 Web Client (`215267101570-9q18odt4vh0ja57ci5d5tl2cd8aqk9al.apps.googleusercontent.com`) and add:
-   `https://<YOUR_EXTENSION_ID>.chromiumapp.org/`
-   to **Authorized redirect URIs**.
+If you fork AmarGuard to run your own Firebase backend, set `AMARGUARD_FIREBASE_PROJECT_ID`, `AMARGUARD_FIRESTORE_DATABASE_ID`, `AMARGUARD_FIREBASE_WEB_API_KEY`, and `AMARGUARD_GOOGLE_OAUTH_CLIENT_ID` in your GitHub Actions secrets (or update `config.js`) and add `https://<YOUR_EXTENSION_ID>.chromiumapp.org/` to your OAuth client's **Authorized redirect URIs**.
 
 ## Publishing to the Chrome Web Store
 

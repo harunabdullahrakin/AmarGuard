@@ -4,9 +4,12 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.SelfGuardApplication
@@ -44,7 +47,18 @@ class GuardVpnService : VpnService() {
                 stopVpn(updatePreference = false)
             }
         }
-        startForeground(NOTIFICATION_ID, buildNotification())
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        val started = runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), serviceType)
+        }.isSuccess
+        if (!started) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startVpnLoop()
         return START_STICKY
     }
@@ -323,7 +337,7 @@ class GuardVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, SelfGuardApplication.CHANNEL_GUARD_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle("AmarGuard DNS & IP Shield")
             .setContentText("Active filter: $profile")
             .setOngoing(true)

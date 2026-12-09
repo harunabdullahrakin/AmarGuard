@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class CloudAccountInfo(
     val userId: String,
@@ -143,15 +144,21 @@ class CloudSyncViewModel(
         syncJobs += viewModelScope.launch {
             bootstrapInitialState()
             while (isActive) {
-                val shieldOn = localRepository.snapshot.value.settings.shieldEnabled
-                cloudRepository.upsertDeviceHeartbeat(
-                    userId = account.userId,
-                    deviceId = currentDeviceId,
-                    deviceName = currentDeviceName,
-                    appVersion = appVersion,
-                    shieldActive = shieldOn
-                )
                 delay(HEARTBEAT_INTERVAL_MS)
+                try {
+                    val shieldOn = localRepository.snapshot.value.settings.shieldEnabled
+                    cloudRepository.upsertDeviceHeartbeat(
+                        userId = account.userId,
+                        deviceId = currentDeviceId,
+                        deviceName = currentDeviceName,
+                        appVersion = appVersion,
+                        shieldActive = shieldOn
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Device heartbeat skipped while offline: ${e.message}")
+                }
             }
         }
 
@@ -275,131 +282,156 @@ class CloudSyncViewModel(
 
     private suspend fun bootstrapInitialState() {
         _syncStatus.value = _syncStatus.value.copy(isSyncing = true, errorMessage = null)
-        val localSettings = localRepository.settingsFlow.first()
-        val localRules = localRepository.getAllWebRulesOnce()
-        val localApps = localRepository.getAllLockedAppsOnce()
+        try {
+            val localSettings = localRepository.settingsFlow.first()
+            val localRules = localRepository.getAllWebRulesOnce()
+            val localApps = localRepository.getAllLockedAppsOnce()
 
-        // Ensure remote profile document exists; if brand-new account, seed from local state.
-        val existingProfile = runCatching {
-            cloudRepository.observeUserProfile(account.userId).first()
-        }.getOrNull()
+            // Ensure remote profile document exists; if brand-new account, seed from local state.
+            val existingProfile = runCatching {
+                withTimeoutOrNull(BOOTSTRAP_TIMEOUT_MS) {
+                    cloudRepository.observeUserProfile(account.userId).first()
+                }
+            }.getOrNull()
 
-        if (existingProfile == null) {
-            pushSettingsToCloud(localSettings)
-        } else {
-            lastPushedSettingsKey = settingsSyncKey(existingProfile)
-            suppressOutboundSettingsUntilMs = System.currentTimeMillis() + 1800L
-            localRepository.applyRemoteCloudProfile(existingProfile)
-        }
-
-        val existingRemoteRules = runCatching {
-            cloudRepository.observeWebRules(account.userId).first()
-        }.getOrDefault(emptyList())
-
-        if (existingRemoteRules.isEmpty() && localRules.isNotEmpty()) {
-            for (rule in localRules) {
-                cloudRepository.upsertWebRule(account.userId, rule)
+            if (existingProfile == null) {
+                pushSettingsToCloud(localSettings)
+            } else {
+                lastPushedSettingsKey = settingsSyncKey(existingProfile)
+                suppressOutboundSettingsUntilMs = System.currentTimeMillis() + 1800L
+                localRepository.applyRemoteCloudProfile(existingProfile)
             }
-        } else if (existingRemoteRules.isNotEmpty()) {
-            suppressOutboundWebRulesUntilMs = System.currentTimeMillis() + 1800L
-            localRepository.applyRemoteCloudWebRules(existingRemoteRules)
-        }
 
-        val existingRemoteApps = runCatching {
-            cloudRepository.observeLockedApps(account.userId).first()
-        }.getOrDefault(emptyList())
+            val existingRemoteRules = runCatching {
+                withTimeoutOrNull(BOOTSTRAP_TIMEOUT_MS) {
+                    cloudRepository.observeWebRules(account.userId).first()
+                }
+            }.getOrNull().orEmpty()
 
-        val remoteAndroid = existingRemoteApps.filter { it.resolvedPlatform() == DevicePlatform.ANDROID }
-        if (remoteAndroid.isEmpty() && localApps.isNotEmpty()) {
-            for (app in localApps) {
-                cloudRepository.upsertLockedApp(
-                    userId = account.userId,
-                    platform = DevicePlatform.ANDROID,
-                    appIdentifier = app.packageName,
-                    appName = app.appName,
-                    locked = app.isLocked,
-                    lockedUntilMs = app.lockedUntilMs,
-                    strictLocked = app.isStrictLocked,
-                    blockReinstall = app.blockInstalledReinstall,
-                    unlockCooldownMinutes = app.unlockCooldownMinutes,
-                    createdAtMs = app.createdAtMs
-                )
+            if (existingRemoteRules.isEmpty() && localRules.isNotEmpty()) {
+                for (rule in localRules) {
+                    cloudRepository.upsertWebRule(account.userId, rule)
+                }
+            } else if (existingRemoteRules.isNotEmpty()) {
+                suppressOutboundWebRulesUntilMs = System.currentTimeMillis() + 1800L
+                localRepository.applyRemoteCloudWebRules(existingRemoteRules)
             }
-        } else if (remoteAndroid.isNotEmpty()) {
-            suppressOutboundLockedAppsUntilMs = System.currentTimeMillis() + 1800L
-            localRepository.applyRemoteAndroidLockedApps(remoteAndroid)
+
+            val existingRemoteApps = runCatching {
+                withTimeoutOrNull(BOOTSTRAP_TIMEOUT_MS) {
+                    cloudRepository.observeLockedApps(account.userId).first()
+                }
+            }.getOrNull().orEmpty()
+
+            val remoteAndroid = existingRemoteApps.filter { it.resolvedPlatform() == DevicePlatform.ANDROID }
+            if (remoteAndroid.isEmpty() && localApps.isNotEmpty()) {
+                for (app in localApps) {
+                    cloudRepository.upsertLockedApp(
+                        userId = account.userId,
+                        platform = DevicePlatform.ANDROID,
+                        appIdentifier = app.packageName,
+                        appName = app.appName,
+                        locked = app.isLocked,
+                        lockedUntilMs = app.lockedUntilMs,
+                        strictLocked = app.isStrictLocked,
+                        blockReinstall = app.blockInstalledReinstall,
+                        unlockCooldownMinutes = app.unlockCooldownMinutes,
+                        createdAtMs = app.createdAtMs
+                    )
+                }
+            } else if (remoteAndroid.isNotEmpty()) {
+                suppressOutboundLockedAppsUntilMs = System.currentTimeMillis() + 1800L
+                localRepository.applyRemoteAndroidLockedApps(remoteAndroid)
+            }
+
+            lastKnownWebRuleKeys = localRepository.getAllWebRulesOnce()
+                .associateBy { CloudDocIds.webRuleId(it.ruleType, it.pattern) }
+            lastKnownAndroidAppKeys = localRepository.getAllLockedAppsOnce()
+                .associateBy { it.packageName }
+
+            cloudRepository.upsertDeviceHeartbeat(
+                userId = account.userId,
+                deviceId = currentDeviceId,
+                deviceName = currentDeviceName,
+                appVersion = appVersion,
+                shieldActive = localRepository.snapshot.value.settings.shieldEnabled
+            )
+
+            _syncStatus.value = _syncStatus.value.copy(
+                isSyncing = false,
+                lastSyncedAtMs = System.currentTimeMillis(),
+                errorMessage = null
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Initial cloud bootstrap deferred: ${e.message}")
+            _syncStatus.value = _syncStatus.value.copy(
+                isSyncing = false,
+                errorMessage = "Offline — using local protection rules"
+            )
+        } finally {
+            initialBootstrapCompleted = true
         }
-
-        lastKnownWebRuleKeys = localRepository.getAllWebRulesOnce()
-            .associateBy { CloudDocIds.webRuleId(it.ruleType, it.pattern) }
-        lastKnownAndroidAppKeys = localRepository.getAllLockedAppsOnce()
-            .associateBy { it.packageName }
-
-        cloudRepository.upsertDeviceHeartbeat(
-            userId = account.userId,
-            deviceId = currentDeviceId,
-            deviceName = currentDeviceName,
-            appVersion = appVersion,
-            shieldActive = localRepository.snapshot.value.settings.shieldEnabled
-        )
-
-        initialBootstrapCompleted = true
-        _syncStatus.value = _syncStatus.value.copy(
-            isSyncing = false,
-            lastSyncedAtMs = System.currentTimeMillis(),
-            errorMessage = null
-        )
     }
 
     fun syncNow() {
         viewModelScope.launch {
             _syncStatus.value = _syncStatus.value.copy(isSyncing = true, errorMessage = null)
-            val localSettings = localRepository.settingsFlow.first()
-            val settingsResult = pushSettingsToCloud(localSettings)
+            try {
+                val localSettings = localRepository.settingsFlow.first()
+                val settingsResult = pushSettingsToCloud(localSettings)
 
-            val localRules = localRepository.getAllWebRulesOnce()
-            for (rule in localRules) {
-                cloudRepository.upsertWebRule(account.userId, rule)
-            }
+                val localRules = localRepository.getAllWebRulesOnce()
+                for (rule in localRules) {
+                    cloudRepository.upsertWebRule(account.userId, rule)
+                }
 
-            val localApps = localRepository.getAllLockedAppsOnce()
-            for (app in localApps) {
-                cloudRepository.upsertLockedApp(
+                val localApps = localRepository.getAllLockedAppsOnce()
+                for (app in localApps) {
+                    cloudRepository.upsertLockedApp(
+                        userId = account.userId,
+                        platform = DevicePlatform.ANDROID,
+                        appIdentifier = app.packageName,
+                        appName = app.appName,
+                        locked = app.isLocked,
+                        lockedUntilMs = app.lockedUntilMs,
+                        strictLocked = app.isStrictLocked,
+                        blockReinstall = app.blockInstalledReinstall,
+                        unlockCooldownMinutes = app.unlockCooldownMinutes,
+                        createdAtMs = app.createdAtMs
+                    )
+                }
+
+                val heartbeatResult = cloudRepository.upsertDeviceHeartbeat(
                     userId = account.userId,
-                    platform = DevicePlatform.ANDROID,
-                    appIdentifier = app.packageName,
-                    appName = app.appName,
-                    locked = app.isLocked,
-                    lockedUntilMs = app.lockedUntilMs,
-                    strictLocked = app.isStrictLocked,
-                    blockReinstall = app.blockInstalledReinstall,
-                    unlockCooldownMinutes = app.unlockCooldownMinutes,
-                    createdAtMs = app.createdAtMs
+                    deviceId = currentDeviceId,
+                    deviceName = currentDeviceName,
+                    appVersion = appVersion,
+                    shieldActive = localSettings.shieldEnabled
                 )
-            }
 
-            val heartbeatResult = cloudRepository.upsertDeviceHeartbeat(
-                userId = account.userId,
-                deviceId = currentDeviceId,
-                deviceName = currentDeviceName,
-                appVersion = appVersion,
-                shieldActive = localSettings.shieldEnabled
-            )
-
-            val failed = settingsResult.exceptionOrNull() ?: heartbeatResult.exceptionOrNull()
-            if (failed != null) {
-                _syncStatus.value = _syncStatus.value.copy(
-                    isSyncing = false,
-                    errorMessage = failed.localizedMessage ?: "Sync failed"
-                )
-                _syncMessages.tryEmit(failed.localizedMessage ?: "Cloud sync failed.")
-            } else {
-                _syncStatus.value = _syncStatus.value.copy(
-                    isSyncing = false,
-                    lastSyncedAtMs = System.currentTimeMillis(),
-                    errorMessage = null
-                )
-                _syncMessages.tryEmit("All rules synced to your Google account.")
+                val failed = settingsResult.exceptionOrNull() ?: heartbeatResult.exceptionOrNull()
+                if (failed != null) {
+                    _syncStatus.value = _syncStatus.value.copy(
+                        isSyncing = false,
+                        errorMessage = failed.localizedMessage ?: "Sync failed"
+                    )
+                    _syncMessages.tryEmit(failed.localizedMessage ?: "Cloud sync failed.")
+                } else {
+                    _syncStatus.value = _syncStatus.value.copy(
+                        isSyncing = false,
+                        lastSyncedAtMs = System.currentTimeMillis(),
+                        errorMessage = null
+                    )
+                    _syncMessages.tryEmit("All rules synced to your Google account.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Cloud sync unavailable while offline."
+                _syncStatus.value = _syncStatus.value.copy(isSyncing = false, errorMessage = msg)
+                _syncMessages.tryEmit(msg)
             }
         }
     }
@@ -625,6 +657,7 @@ class CloudSyncViewModel(
         private const val TAG = "CloudSyncVM"
         private const val STOP_TIMEOUT_MILLIS = 5000L
         private const val HEARTBEAT_INTERVAL_MS = 120_000L
+        private const val BOOTSTRAP_TIMEOUT_MS = 12_000L
 
         fun resolveAndroidDeviceName(): String {
             val manufacturer = Build.MANUFACTURER?.trim().orEmpty()

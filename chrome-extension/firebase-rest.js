@@ -1,5 +1,30 @@
 import { firestoreDocumentsBaseUrl } from "./config.js";
 
+const NETWORK_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = NETWORK_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error("Connection timed out. Check your internet connection.");
+    }
+    throw new Error("Network unavailable. Check your internet connection.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function safeJson(res) {
+  try {
+    return await res.json();
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Deterministic safe Firestore document ID matching `^[a-zA-Z0-9_\-]+$` (max 120 chars),
  * aligned with Android CloudDocIds.kt and firestore.rules.
@@ -29,7 +54,7 @@ export function buildWebRuleDocId(ruleType, pattern) {
  * Exchange a Google OAuth ID token for a Firebase Auth session (idToken + refreshToken + localId).
  */
 export async function signInWithGoogleIdToken(apiKey, googleIdToken, requestUri) {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
@@ -42,7 +67,7 @@ export async function signInWithGoogleIdToken(apiKey, googleIdToken, requestUri)
       }),
     }
   );
-  const data = await res.json();
+  const data = await safeJson(res);
   if (!res.ok) {
     throw new Error(data?.error?.message || "Firebase Google Sign-In failed");
   }
@@ -58,7 +83,7 @@ export async function signInWithGoogleIdToken(apiKey, googleIdToken, requestUri)
 }
 
 export async function refreshFirebaseToken(apiKey, refreshToken) {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
@@ -66,7 +91,7 @@ export async function refreshFirebaseToken(apiKey, refreshToken) {
       body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`,
     }
   );
-  const data = await res.json();
+  const data = await safeJson(res);
   if (!res.ok) {
     throw new Error(data?.error?.message || "Failed to refresh Google session");
   }
@@ -110,22 +135,22 @@ export function decodeDocument(doc) {
 
 export async function firestoreGet(config, idToken, docPath) {
   const url = `${firestoreDocumentsBaseUrl(config.projectId, config.databaseId)}/${docPath}`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (res.status === 404) return null;
-  const data = await res.json();
+  const data = await safeJson(res);
   if (!res.ok) throw new Error(data?.error?.message || `Firestore GET failed (${res.status})`);
   return decodeDocument(data);
 }
 
 export async function firestoreList(config, idToken, collectionPath) {
   const url = `${firestoreDocumentsBaseUrl(config.projectId, config.databaseId)}/${collectionPath}?pageSize=200`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (res.status === 404) return [];
-  const data = await res.json();
+  const data = await safeJson(res);
   if (!res.ok) throw new Error(data?.error?.message || `Firestore LIST failed (${res.status})`);
   return (data.documents || []).map(decodeDocument).filter(Boolean);
 }
@@ -134,7 +159,13 @@ export async function firestoreList(config, idToken, collectionPath) {
  * Commit a create or partial update with serverTimestamp (REQUEST_TIME) transforms
  * so Firestore security rules (`is timestamp && <= request.time`) always validate cleanly.
  */
-export async function firestoreCommitWrite(config, idToken, docPath, fieldsMap, { isCreate = false, includeCreatedAt = false } = {}) {
+export async function firestoreCommitWrite(
+  config,
+  idToken,
+  docPath,
+  fieldsMap,
+  { isCreate = false, includeCreatedAt = false } = {}
+) {
   const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(config.projectId)}/databases/${encodeURIComponent(config.databaseId)}/documents:commit`;
   const fullName = `projects/${config.projectId}/databases/${config.databaseId}/documents/${docPath}`;
 
@@ -165,7 +196,7 @@ export async function firestoreCommitWrite(config, idToken, docPath, fieldsMap, 
     writeOp.currentDocument = { exists: true };
   }
 
-  const res = await fetch(baseUrl, {
+  const res = await fetchWithTimeout(baseUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${idToken}`,
@@ -173,7 +204,7 @@ export async function firestoreCommitWrite(config, idToken, docPath, fieldsMap, 
     },
     body: JSON.stringify({ writes: [writeOp] }),
   });
-  const data = await res.json();
+  const data = await safeJson(res);
   if (!res.ok) {
     throw new Error(data?.error?.message || `Firestore commit failed (${res.status})`);
   }
@@ -182,12 +213,12 @@ export async function firestoreCommitWrite(config, idToken, docPath, fieldsMap, 
 
 export async function firestoreDelete(config, idToken, docPath) {
   const url = `${firestoreDocumentsBaseUrl(config.projectId, config.databaseId)}/${docPath}`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (!res.ok && res.status !== 404) {
-    const data = await res.json().catch(() => ({}));
+    const data = await safeJson(res);
     throw new Error(data?.error?.message || `Firestore DELETE failed (${res.status})`);
   }
 }

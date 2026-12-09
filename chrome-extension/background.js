@@ -1,4 +1,4 @@
-import { SELFGUARD_FIREBASE_CONFIG } from "./config.js";
+import { AMARGUARD_FIREBASE_CONFIG } from "./config.js";
 import {
   buildSafeDocId,
   buildWebRuleDocId,
@@ -10,7 +10,8 @@ import {
   signInWithGoogleIdToken,
 } from "./firebase-rest.js";
 
-const SYNC_ALARM_NAME = "selfguard_cloud_sync";
+const SYNC_ALARM_NAME = "amarguard_cloud_sync";
+const SAFE_ASCII_URL_FILTER = /^[\x21-\x7E]{1,200}$/;
 
 const DEFAULT_SETTINGS = {
   shieldEnabled: true,
@@ -32,12 +33,16 @@ const DEFAULT_SETTINGS = {
   totalBlocksCount: 0,
 };
 
-async function getConfig() {
-  const stored = await chrome.storage.local.get(["firebaseConfig"]);
-  return {
-    ...SELFGUARD_FIREBASE_CONFIG,
-    ...(stored.firebaseConfig || {}),
-  };
+let activeSyncPromise = null;
+
+function isPermanentAuthError(msg) {
+  const upper = String(msg || "").toUpperCase();
+  return (
+    upper.includes("INVALID_REFRESH_TOKEN") ||
+    upper.includes("TOKEN_EXPIRED") ||
+    upper.includes("USER_DISABLED") ||
+    upper.includes("USER_NOT_FOUND")
+  );
 }
 
 async function getOrCreateDeviceId() {
@@ -53,25 +58,30 @@ async function ensureValidSession() {
   if (!authSession || !authSession.uid || !authSession.refreshToken) {
     return null;
   }
-  const config = await getConfig();
-  if (!config.apiKey) return null;
-
-  if (Date.now() < (authSession.expiresAtMs || 0)) {
+  if (Date.now() < Number(authSession.expiresAtMs || 0) && authSession.idToken) {
     return authSession;
   }
-  const refreshed = await refreshFirebaseToken(config.apiKey, authSession.refreshToken);
-  const updated = { ...authSession, ...refreshed };
-  await chrome.storage.local.set({ authSession: updated });
-  return updated;
+  try {
+    const refreshed = await refreshFirebaseToken(
+      AMARGUARD_FIREBASE_CONFIG.apiKey,
+      authSession.refreshToken
+    );
+    const updated = { ...authSession, ...refreshed };
+    await chrome.storage.local.set({ authSession: updated });
+    return updated;
+  } catch (err) {
+    if (isPermanentAuthError(err?.message)) {
+      await signOut();
+      return null;
+    }
+    throw err;
+  }
 }
 
 async function startGoogleSignIn() {
-  const config = await getConfig();
-  if (!config.apiKey) {
-    throw new Error("Set your Firebase Web API Key in Extension Setup first.");
-  }
-  if (!config.oauthClientId) {
-    throw new Error("Set your Google OAuth Client ID in Extension Setup first.");
+  const config = AMARGUARD_FIREBASE_CONFIG;
+  if (!config.apiKey || !config.oauthClientId) {
+    throw new Error("AmarGuard cloud sign-in configuration is unavailable.");
   }
 
   const redirectUri = chrome.identity.getRedirectURL();
@@ -89,11 +99,24 @@ async function startGoogleSignIn() {
     interactive: true,
   });
 
-  const fragment = new URL(callbackUrl).hash.slice(1);
-  const params = new URLSearchParams(fragment);
-  const googleIdToken = params.get("id_token");
+  if (!callbackUrl) {
+    throw new Error("Google Sign-In was cancelled.");
+  }
+
+  const parsed = new URL(callbackUrl);
+  const fragmentParams = new URLSearchParams(parsed.hash.slice(1));
+  const oauthError = fragmentParams.get("error") || parsed.searchParams.get("error");
+  if (oauthError) {
+    throw new Error(
+      oauthError === "access_denied"
+        ? "Google Sign-In was cancelled."
+        : `Google Sign-In error: ${oauthError}`
+    );
+  }
+
+  const googleIdToken = fragmentParams.get("id_token") || parsed.searchParams.get("id_token");
   if (!googleIdToken) {
-    throw new Error("Google did not return an ID token. Check OAuth redirect URI setup.");
+    throw new Error("Google did not return an ID token. Please try signing in again.");
   }
 
   const session = await signInWithGoogleIdToken(config.apiKey, googleIdToken, redirectUri);
@@ -107,10 +130,10 @@ async function signOut() {
   await applyBlockingRules(DEFAULT_SETTINGS, []);
 }
 
-async function syncFromCloud() {
+async function performSyncFromCloud() {
   const session = await ensureValidSession();
   if (!session) return { signedIn: false };
-  const config = await getConfig();
+  const config = AMARGUARD_FIREBASE_CONFIG;
   const uid = session.uid;
   const deviceId = await getOrCreateDeviceId();
 
@@ -122,7 +145,7 @@ async function syncFromCloud() {
       `users/${uid}`,
       {
         userId: uid,
-        displayName: session.displayName.slice(0, 120),
+        displayName: (session.displayName || "AmarGuard User").slice(0, 120),
         email: session.email ? session.email.slice(0, 200) : undefined,
         ...DEFAULT_SETTINGS,
         streakStartMs: Date.now(),
@@ -136,7 +159,6 @@ async function syncFromCloud() {
 
   const webRules = await firestoreList(config, session.idToken, `users/${uid}/web_rules`);
 
-  // Upsert Chrome device heartbeat
   const existingDevice = await firestoreGet(config, session.idToken, `users/${uid}/devices/${deviceId}`);
   const shieldActive = profile?.shieldEnabled !== false;
   if (existingDevice) {
@@ -170,10 +192,11 @@ async function syncFromCloud() {
   }
 
   const mergedSettings = { ...DEFAULT_SETTINGS, ...(profile || {}) };
+  const syncedAt = Date.now();
   await chrome.storage.local.set({
     syncedProfile: mergedSettings,
     syncedWebRules: webRules,
-    lastSyncedAtMs: Date.now(),
+    lastSyncedAtMs: syncedAt,
   });
 
   await applyBlockingRules(mergedSettings, webRules);
@@ -181,8 +204,16 @@ async function syncFromCloud() {
     signedIn: true,
     profile: mergedSettings,
     webRules,
-    lastSyncedAtMs: Date.now(),
+    lastSyncedAtMs: syncedAt,
   };
+}
+
+function syncFromCloud() {
+  if (activeSyncPromise) return activeSyncPromise;
+  activeSyncPromise = performSyncFromCloud().finally(() => {
+    activeSyncPromise = null;
+  });
+  return activeSyncPromise;
 }
 
 async function applyBlockingRules(settings, webRules) {
@@ -196,82 +227,54 @@ async function applyBlockingRules(settings, webRules) {
 
   const blockedUrl = chrome.runtime.getURL("blocked.html");
   const addRules = [];
+  const seenFilters = new Set();
   let nextId = 1;
 
+  const pushRule = (urlFilter, reason, priority = 1) => {
+    if (!urlFilter || !SAFE_ASCII_URL_FILTER.test(urlFilter)) return;
+    if (seenFilters.has(urlFilter)) return;
+    seenFilters.add(urlFilter);
+    addRules.push({
+      id: nextId++,
+      priority,
+      action: {
+        type: "redirect",
+        redirect: { url: `${blockedUrl}?reason=${encodeURIComponent(reason)}` },
+      },
+      condition: {
+        urlFilter,
+        resourceTypes: ["main_frame"],
+      },
+    });
+  };
+
   for (const rule of webRules || []) {
-    if (!rule.enabled || !rule.pattern) continue;
+    if (!rule?.enabled || !rule?.pattern) continue;
     const type = String(rule.ruleType || "DOMAIN").toUpperCase();
     const pattern = String(rule.pattern).trim().toLowerCase();
     if (!pattern) continue;
 
     if (type === "DOMAIN" || type === "IP_ADDRESS") {
-      addRules.push({
-        id: nextId++,
-        priority: 1,
-        action: {
-          type: "redirect",
-          redirect: { url: `${blockedUrl}?reason=${encodeURIComponent(pattern)}` },
-        },
-        condition: {
-          urlFilter: `||${pattern}`,
-          resourceTypes: ["main_frame"],
-        },
-      });
+      pushRule(`||${pattern}`, pattern, 1);
     } else if (type === "KEYWORD") {
-      addRules.push({
-        id: nextId++,
-        priority: 1,
-        action: {
-          type: "redirect",
-          redirect: { url: `${blockedUrl}?reason=${encodeURIComponent("Keyword: " + pattern)}` },
-        },
-        condition: {
-          urlFilter: pattern,
-          resourceTypes: ["main_frame"],
-        },
-      });
+      pushRule(pattern, `Keyword: ${pattern}`, 1);
     }
   }
 
   if (settings.blockYoutubeShorts) {
-    addRules.push({
-      id: nextId++,
-      priority: 2,
-      action: { type: "redirect", redirect: { url: `${blockedUrl}?reason=YouTube+Shorts` } },
-      condition: { urlFilter: "||youtube.com/shorts", resourceTypes: ["main_frame"] },
-    });
+    pushRule("||youtube.com/shorts", "YouTube Shorts", 2);
   }
   if (settings.blockFacebookReels) {
-    addRules.push({
-      id: nextId++,
-      priority: 2,
-      action: { type: "redirect", redirect: { url: `${blockedUrl}?reason=Facebook+Reels` } },
-      condition: { urlFilter: "||facebook.com/reel", resourceTypes: ["main_frame"] },
-    });
+    pushRule("||facebook.com/reel", "Facebook Reels", 2);
   }
   if (settings.blockInstagramReels) {
-    addRules.push({
-      id: nextId++,
-      priority: 2,
-      action: { type: "redirect", redirect: { url: `${blockedUrl}?reason=Instagram+Reels` } },
-      condition: { urlFilter: "||instagram.com/reels", resourceTypes: ["main_frame"] },
-    });
+    pushRule("||instagram.com/reels", "Instagram Reels", 2);
   }
   if (settings.blockTiktok) {
-    addRules.push({
-      id: nextId++,
-      priority: 2,
-      action: { type: "redirect", redirect: { url: `${blockedUrl}?reason=TikTok` } },
-      condition: { urlFilter: "||tiktok.com", resourceTypes: ["main_frame"] },
-    });
+    pushRule("||tiktok.com", "TikTok", 2);
   }
   if (settings.blockSnapchatSpotlight) {
-    addRules.push({
-      id: nextId++,
-      priority: 2,
-      action: { type: "redirect", redirect: { url: `${blockedUrl}?reason=Snapchat+Spotlight` } },
-      condition: { urlFilter: "||snapchat.com/spotlight", resourceTypes: ["main_frame"] },
-    });
+    pushRule("||snapchat.com/spotlight", "Snapchat Spotlight", 2);
   }
 
   await chrome.declarativeNetRequest.updateDynamicRules({
@@ -283,16 +286,23 @@ async function applyBlockingRules(settings, webRules) {
 async function addCloudWebRule(patternInput, ruleType = "DOMAIN") {
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
-  const config = await getConfig();
+  const config = AMARGUARD_FIREBASE_CONFIG;
+  const normalizedType = ["DOMAIN", "KEYWORD", "IP_ADDRESS"].includes(String(ruleType).toUpperCase())
+    ? String(ruleType).toUpperCase()
+    : "DOMAIN";
   const cleanPattern = String(patternInput || "")
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, "")
     .replace(/^www\./, "")
-    .split("/")[0];
-  if (!cleanPattern) throw new Error("Enter a valid domain or keyword.");
+    .split("/")[0]
+    .split("?")[0]
+    .split("#")[0];
+  if (!cleanPattern || cleanPattern.length > 200) {
+    throw new Error("Enter a valid domain, IP, or keyword.");
+  }
 
-  const docId = await buildWebRuleDocId(ruleType, cleanPattern);
+  const docId = await buildWebRuleDocId(normalizedType, cleanPattern);
   const path = `users/${session.uid}/web_rules/${docId}`;
   const existing = await firestoreGet(config, session.idToken, path);
 
@@ -303,7 +313,7 @@ async function addCloudWebRule(patternInput, ruleType = "DOMAIN") {
       path,
       {
         pattern: cleanPattern,
-        ruleType,
+        ruleType: normalizedType,
         category: "Chrome",
         enabled: true,
         lockedUntilMs: 0,
@@ -318,7 +328,7 @@ async function addCloudWebRule(patternInput, ruleType = "DOMAIN") {
       {
         userId: session.uid,
         pattern: cleanPattern,
-        ruleType,
+        ruleType: normalizedType,
         category: "Chrome",
         enabled: true,
         lockedUntilMs: 0,
@@ -331,9 +341,20 @@ async function addCloudWebRule(patternInput, ruleType = "DOMAIN") {
 }
 
 async function updateCloudToggle(field, value) {
+  const allowedFields = new Set([
+    "shieldEnabled",
+    "blockYoutubeShorts",
+    "blockInstagramReels",
+    "blockFacebookReels",
+    "blockTiktok",
+    "blockSnapchatSpotlight",
+  ]);
+  if (!allowedFields.has(field)) {
+    throw new Error("Unsupported protection setting.");
+  }
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
-  const config = await getConfig();
+  const config = AMARGUARD_FIREBASE_CONFIG;
   await firestoreCommitWrite(
     config,
     session.idToken,
@@ -351,12 +372,14 @@ async function updateCloudToggle(field, value) {
 async function deleteCloudWebRule(docId) {
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
-  const config = await getConfig();
+  if (!docId || typeof docId !== "string") throw new Error("Invalid rule ID.");
+  const config = AMARGUARD_FIREBASE_CONFIG;
   await firestoreDelete(config, session.idToken, `users/${session.uid}/web_rules/${docId}`);
   return syncFromCloud();
 }
 
 chrome.runtime.onInstalled.addListener(() => {
+  chrome.alarms.clear("selfguard_cloud_sync").catch(() => {});
   chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 0.5 });
   syncFromCloud().catch(() => {});
 });
@@ -393,10 +416,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       case "UPDATE_TOGGLE":
         sendResponse({ ok: true, data: await updateCloudToggle(message.field, message.value) });
-        break;
-      case "SAVE_CONFIG":
-        await chrome.storage.local.set({ firebaseConfig: message.config });
-        sendResponse({ ok: true });
         break;
       default:
         sendResponse({ ok: false, error: "Unknown message type" });

@@ -81,6 +81,14 @@ jobs:
           fi
 
       - name: Run unit tests and assemble APK
+        env:
+          AMARGUARD_FIREBASE_PROJECT_ID: ${{ secrets.AMARGUARD_FIREBASE_PROJECT_ID }}
+          AMARGUARD_FIRESTORE_DATABASE_ID: ${{ secrets.AMARGUARD_FIRESTORE_DATABASE_ID }}
+          AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
+          AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
+          AMARGUARD_FIREBASE_ANDROID_APP_ID: ${{ secrets.AMARGUARD_FIREBASE_ANDROID_APP_ID }}
+          AMARGUARD_FIREBASE_GCM_SENDER_ID: ${{ secrets.AMARGUARD_FIREBASE_GCM_SENDER_ID }}
+          AMARGUARD_FIREBASE_STORAGE_BUCKET: ${{ secrets.AMARGUARD_FIREBASE_STORAGE_BUCKET }}
         run: |
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
@@ -113,6 +121,31 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Apply custom Firebase config overrides (optional)
+        env:
+          AMARGUARD_FIREBASE_PROJECT_ID: ${{ secrets.AMARGUARD_FIREBASE_PROJECT_ID }}
+          AMARGUARD_FIRESTORE_DATABASE_ID: ${{ secrets.AMARGUARD_FIRESTORE_DATABASE_ID }}
+          AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
+          AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "chrome-extension/config.js";
+            let src = fs.readFileSync(p, "utf8");
+            const map = {
+              projectId: process.env.AMARGUARD_FIREBASE_PROJECT_ID,
+              databaseId: process.env.AMARGUARD_FIRESTORE_DATABASE_ID,
+              apiKey: process.env.AMARGUARD_FIREBASE_WEB_API_KEY,
+              oauthClientId: process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID,
+            };
+            for (const [k, v] of Object.entries(map)) {
+              if (v && v.trim()) {
+                src = src.replace(new RegExp(`(${k}:\\s*)"[^"]*"`), `$1${JSON.stringify(v.trim())}`);
+              }
+            }
+            fs.writeFileSync(p, src, "utf8");
+          '
 
       - name: Validate Chrome Extension syntax & manifest
         run: |
@@ -172,9 +205,30 @@ jobs:
         working-directory: desktop-app
         run: npm install
 
+      - name: Apply custom Firebase config overrides (optional)
+        working-directory: desktop-app
+        shell: bash
+        env:
+          AMARGUARD_FIREBASE_PROJECT_ID: ${{ secrets.AMARGUARD_FIREBASE_PROJECT_ID }}
+          AMARGUARD_FIRESTORE_DATABASE_ID: ${{ secrets.AMARGUARD_FIRESTORE_DATABASE_ID }}
+          AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
+          AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "config.json";
+            const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (process.env.AMARGUARD_FIREBASE_PROJECT_ID && process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim()) cfg.projectId = process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim();
+            if (process.env.AMARGUARD_FIRESTORE_DATABASE_ID && process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim()) cfg.databaseId = process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim();
+            if (process.env.AMARGUARD_FIREBASE_WEB_API_KEY && process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim()) cfg.apiKey = process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim();
+            if (process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID && process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim()) cfg.oauthClientId = process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim();
+            fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+          '
+
       - name: Syntax check desktop app
         working-directory: desktop-app
         run: |
+          node -e "JSON.parse(require('fs').readFileSync('config.json','utf8'))"
           node --check main.js
           node --check preload.js
           node --check renderer/app.js

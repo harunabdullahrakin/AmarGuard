@@ -7,9 +7,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.SelfGuardApplication
@@ -29,7 +31,23 @@ class GuardForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIFICATION_ID, buildStatusNotification("AmarGuard Active", "Monitoring lock rules"))
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        val started = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildStatusNotification("AmarGuard Active", "Monitoring lock rules"),
+                serviceType
+            )
+        }.isSuccess
+        if (!started) {
+            stopSelf()
+            return
+        }
         registerDynamicPackageReceiver()
         startHeartbeatMonitor()
     }
@@ -94,7 +112,7 @@ class GuardForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, SelfGuardApplication.CHANNEL_GUARD_ALERTS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle("Cooldown Complete")
             .setContentText("Ready to unlock: $targetLabel")
             .setAutoCancel(true)
@@ -127,7 +145,7 @@ class GuardForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, SelfGuardApplication.CHANNEL_GUARD_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
@@ -137,19 +155,21 @@ class GuardForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val restartIntent = Intent(applicationContext, GuardForegroundService::class.java)
-        val pending = PendingIntent.getService(
-            applicationContext,
-            1001,
-            restartIntent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
-        )
-        val am = getSystemService(android.app.AlarmManager::class.java)
-        am?.set(
-            android.app.AlarmManager.ELAPSED_REALTIME,
-            android.os.SystemClock.elapsedRealtime() + 500L,
-            pending
-        )
+        runCatching {
+            val restartIntent = Intent(applicationContext, GuardForegroundService::class.java)
+            val pending = PendingIntent.getService(
+                applicationContext,
+                1001,
+                restartIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+            )
+            val am = getSystemService(android.app.AlarmManager::class.java)
+            am?.set(
+                android.app.AlarmManager.ELAPSED_REALTIME,
+                android.os.SystemClock.elapsedRealtime() + 500L,
+                pending
+            )
+        }
         super.onTaskRemoved(rootIntent)
     }
 

@@ -71,12 +71,19 @@ class VisualGuardService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            buildStatusNotification(),
-            serviceType
-        )
+        val foregroundStarted = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildStatusNotification(),
+                serviceType
+            )
+        }.isSuccess
+        if (!foregroundStarted) {
+            cleanupProjection()
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
@@ -276,7 +283,7 @@ class VisualGuardService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, SelfGuardApplication.CHANNEL_GUARD_STATUS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentTitle("Visual Screen Shield Active")
             .setContentText("Scanning screen on-device for sensitive imagery")
             .setOngoing(true)

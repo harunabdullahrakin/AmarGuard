@@ -23,6 +23,13 @@
     "appId": "com.amarguard.desktop",
     "productName": "AmarGuard",
     "icon": "assets/icon.png",
+    "files": [
+      "main.js",
+      "preload.js",
+      "config.json",
+      "assets/**/*",
+      "renderer/**/*"
+    ],
     "directories": {
       "output": "dist"
     },

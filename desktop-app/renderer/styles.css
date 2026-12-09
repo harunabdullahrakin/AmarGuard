@@ -42,16 +42,23 @@ body {
   gap: 12px;
 }
 
-.logo {
-  width: 44px;
-  height: 44px;
+.logo-img {
+  width: 46px;
+  height: 46px;
   border-radius: 14px;
-  background: linear-gradient(135deg, #ff7a2f, #d8530a);
-  color: #130d0a;
-  font-weight: 900;
-  font-size: 16px;
-  display: grid;
-  place-items: center;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.auth-logo-img {
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  object-fit: cover;
+  margin: 0 auto 4px;
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 .top-actions {
@@ -76,6 +83,16 @@ body {
   border-color: rgba(0, 212, 146, 0.45);
 }
 
+.notice {
+  background: rgba(255, 122, 47, 0.12);
+  border: 1px solid rgba(255, 122, 47, 0.35);
+  color: #ffd4b8;
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+
 .auth-card,
 .card {
   background: var(--surface);
@@ -88,20 +105,24 @@ body {
 }
 
 .auth-card {
-  max-width: 540px;
-  margin: 48px auto;
+  max-width: 480px;
+  margin: 56px auto;
+  padding: 32px 28px;
+  text-align: center;
+}
+
+.auth-copy {
+  line-height: 1.55;
+}
+
+.auth-actions {
+  margin-top: 6px;
 }
 
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
   gap: 16px;
-}
-
-.form-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
 
 label {
@@ -121,6 +142,10 @@ input[type="password"] {
   padding: 10px 12px;
   font-size: 13px;
   outline: none;
+}
+
+input[type="text"]:focus {
+  border-color: var(--accent);
 }
 
 .inline-form,
@@ -155,6 +180,18 @@ input[type="password"] {
   font-weight: 700;
   font-size: 13px;
   cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn.full {
+  width: 100%;
+  padding: 12px 18px;
+  font-size: 14px;
 }
 
 .btn.primary {
@@ -191,6 +228,13 @@ input[type="password"] {
   border-radius: 10px;
   padding: 8px 12px;
   font-size: 13px;
+  gap: 8px;
+}
+
+.item-list li.empty-row {
+  justify-content: center;
+  color: var(--muted);
+  font-style: italic;
 }
 
 .muted {
@@ -205,6 +249,7 @@ input[type="password"] {
 .error {
   color: #fca5a5;
   font-size: 13px;
+  line-height: 1.4;
 }
 
 .hidden {

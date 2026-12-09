@@ -9,7 +9,7 @@
   <body>
     <header class="header">
       <div class="brand">
-        <div class="shield-badge">AG</div>
+        <img src="icons/icon48.png" alt="AmarGuard" class="shield-logo" />
         <div>
           <h1>AmarGuard</h1>
           <p id="syncMeta" class="muted">Multi-Device Sync</p>
@@ -18,20 +18,12 @@
       <span id="statusPill" class="pill">OFFLINE</span>
     </header>
 
-    <main id="signedOutView" class="panel hidden">
+    <main id="signedOutView" class="panel auth-panel hidden">
+      <img src="icons/icon128.png" alt="AmarGuard" class="auth-logo" />
       <p class="lead">
         Sign in with the same Google account used on your AmarGuard Android or Desktop app to sync blocked websites, YouTube Shorts, and Reels shields automatically.
       </p>
-      <div class="field-group">
-        <label for="apiKeyInput">Firebase Web API Key</label>
-        <input id="apiKeyInput" type="password" placeholder="AIza..." />
-      </div>
-      <div class="field-group">
-        <label for="oauthClientInput">Google OAuth Client ID</label>
-        <input id="oauthClientInput" type="text" placeholder="...apps.googleusercontent.com" />
-      </div>
-      <button id="saveConfigBtn" class="btn secondary">Save Config</button>
-      <button id="signInBtn" class="btn primary">Sign in with Google</button>
+      <button id="signInBtn" class="btn primary full">Sign in with Google</button>
       <p id="authError" class="error hidden"></p>
     </main>
 

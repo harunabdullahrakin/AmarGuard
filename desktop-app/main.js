@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -6,12 +6,86 @@ const http = require("node:http");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 
-const DEFAULT_CONFIG = {
+// Built-in AmarGuard server configuration (public Firebase client config).
+// Self-hosters can override these values via desktop-app/config.json, a local .env file,
+// or GitHub Actions secrets/environment variables when building their own release.
+const BUILTIN_CONFIG = {
   projectId: "gen-lang-client-0498950922",
   databaseId: "ai-studio-android-selfguar-0ef93a61-639b-4481-9c31-25c5d7b985ea",
-  apiKey: "",
+  apiKey: "AIzaSyDe1L2RBBzizy5yudbX5Cg-ziSwXGpGJvs",
   oauthClientId: "215267101570-9q18odt4vh0ja57ci5d5tl2cd8aqk9al.apps.googleusercontent.com",
 };
+
+function parseDotEnvFile(filePath) {
+  const result = {};
+  try {
+    if (!fs.existsSync(filePath)) return result;
+    const content = fs.readFileSync(filePath, "utf8");
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key && val) result[key] = val;
+    }
+  } catch {
+    // Ignore missing or unreadable .env files
+  }
+  return result;
+}
+
+function loadServerConfig() {
+  let fileCfg = {};
+  try {
+    const cfgPath = path.join(__dirname, "config.json");
+    if (fs.existsSync(cfgPath)) {
+      fileCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) || {};
+    }
+  } catch (err) {
+    console.warn("Could not read config.json, using built-in config:", err.message);
+  }
+
+  const rootEnv = parseDotEnvFile(path.join(__dirname, "..", ".env"));
+  const localEnv = parseDotEnvFile(path.join(__dirname, ".env"));
+  const env = { ...rootEnv, ...localEnv, ...process.env };
+
+  const pick = (envKey, cfgKey) => {
+    const fromEnv = String(env[envKey] || "").trim();
+    if (fromEnv) return fromEnv;
+    const fromFile = String(fileCfg[cfgKey] || "").trim();
+    if (fromFile) return fromFile;
+    return BUILTIN_CONFIG[cfgKey];
+  };
+
+  return {
+    projectId: pick("AMARGUARD_FIREBASE_PROJECT_ID", "projectId"),
+    databaseId: pick("AMARGUARD_FIRESTORE_DATABASE_ID", "databaseId"),
+    apiKey: pick("AMARGUARD_FIREBASE_WEB_API_KEY", "apiKey"),
+    oauthClientId: pick("AMARGUARD_GOOGLE_OAUTH_CLIENT_ID", "oauthClientId"),
+  };
+}
+
+const SERVER_CONFIG = loadServerConfig();
+
+function loadLogoDataUri() {
+  try {
+    const logoPath = path.join(__dirname, "assets", "icon.png");
+    const buf = fs.readFileSync(logoPath);
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch {
+    return "";
+  }
+}
+
+const LOGO_DATA_URI = loadLogoDataUri();
 
 function resolveCurrentPlatform() {
   if (process.platform === "win32") {
@@ -47,13 +121,56 @@ const HOSTS_END = "# END AMARGUARD SYNCED BLOCKLIST";
 const SAFE_WIN_EXE_REGEX = /^[a-zA-Z0-9._\-]{1,120}\.exe$/i;
 const SAFE_UNIX_PROC_REGEX = /^[a-zA-Z0-9._\-]{1,120}$/;
 const SAFE_DOMAIN_REGEX = /^[a-z0-9.-]{1,253}$/;
+const NETWORK_TIMEOUT_MS = 15_000;
+const OAUTH_TIMEOUT_MS = 180_000;
+const PREFERRED_OAUTH_PORT = 48155;
 
 let mainWindow = null;
 let syncTimer = null;
 let processGuardTimer = null;
+let activeSyncPromise = null;
+let activeOAuthServer = null;
+let activeOAuthTimer = null;
+
+// Global crash guards so transient network/FS errors never kill the desktop app
+process.on("uncaughtException", (err) => {
+  console.error("AmarGuard uncaughtException:", err);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("AmarGuard unhandledRejection:", reason);
+});
+
+// Single-instance lock: prevent duplicate process guards & hosts writers
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 
 function stateFilePath() {
   return path.join(app.getPath("userData"), "amarguard-state.json");
+}
+
+function defaultState() {
+  return {
+    platform: CURRENT_PLATFORM,
+    session: null,
+    deviceId: buildSafeDocId(`${CURRENT_PLATFORM.code.toLowerCase()}_${os.hostname()}_${crypto.randomUUID()}`, "dev"),
+    profile: null,
+    webRules: [],
+    lockedApps: [],
+    devices: [],
+    lastSyncedAtMs: 0,
+    hostsStatus: "Ready",
+    syncError: null,
+  };
 }
 
 function loadState() {
@@ -62,31 +179,21 @@ function loadState() {
     const parsed = JSON.parse(raw);
     return {
       platform: CURRENT_PLATFORM,
-      config: { ...DEFAULT_CONFIG, ...(parsed.config || {}) },
-      session: parsed.session || null,
+      session: parsed?.session?.uid && parsed?.session?.refreshToken ? parsed.session : null,
       deviceId:
-        parsed.deviceId ||
-        buildSafeDocId(`${CURRENT_PLATFORM.code.toLowerCase()}_${os.hostname()}_${crypto.randomUUID()}`, "dev"),
-      profile: parsed.profile || null,
-      webRules: parsed.webRules || [],
-      lockedApps: parsed.lockedApps || [],
-      devices: parsed.devices || [],
-      lastSyncedAtMs: parsed.lastSyncedAtMs || 0,
-      hostsStatus: parsed.hostsStatus || "Ready",
+        typeof parsed?.deviceId === "string" && parsed.deviceId.trim()
+          ? parsed.deviceId.trim()
+          : buildSafeDocId(`${CURRENT_PLATFORM.code.toLowerCase()}_${os.hostname()}_${crypto.randomUUID()}`, "dev"),
+      profile: parsed?.profile && typeof parsed.profile === "object" ? parsed.profile : null,
+      webRules: Array.isArray(parsed?.webRules) ? parsed.webRules : [],
+      lockedApps: Array.isArray(parsed?.lockedApps) ? parsed.lockedApps : [],
+      devices: Array.isArray(parsed?.devices) ? parsed.devices : [],
+      lastSyncedAtMs: Number(parsed?.lastSyncedAtMs || 0),
+      hostsStatus: typeof parsed?.hostsStatus === "string" ? parsed.hostsStatus : "Ready",
+      syncError: null,
     };
   } catch {
-    const initial = {
-      platform: CURRENT_PLATFORM,
-      config: { ...DEFAULT_CONFIG },
-      session: null,
-      deviceId: buildSafeDocId(`${CURRENT_PLATFORM.code.toLowerCase()}_${os.hostname()}_${crypto.randomUUID()}`, "dev"),
-      profile: null,
-      webRules: [],
-      lockedApps: [],
-      devices: [],
-      lastSyncedAtMs: 0,
-      hostsStatus: "Ready",
-    };
+    const initial = defaultState();
     saveState(initial);
     return initial;
   }
@@ -94,8 +201,11 @@ function loadState() {
 
 function saveState(nextState) {
   try {
-    fs.mkdirSync(path.dirname(stateFilePath()), { recursive: true });
-    fs.writeFileSync(stateFilePath(), JSON.stringify(nextState, null, 2), "utf8");
+    const filePath = stateFilePath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(nextState, null, 2), "utf8");
+    fs.renameSync(tmpPath, filePath);
   } catch (err) {
     console.error("Failed to persist AmarGuard state:", err);
   }
@@ -103,9 +213,31 @@ function saveState(nextState) {
 
 let appState = null;
 
+function publicState(state = appState) {
+  if (!state) return null;
+  return {
+    platform: state.platform || CURRENT_PLATFORM,
+    session: state.session
+      ? {
+          uid: state.session.uid,
+          email: state.session.email || "",
+          displayName: state.session.displayName || "AmarGuard User",
+        }
+      : null,
+    deviceId: state.deviceId,
+    profile: state.profile || null,
+    webRules: Array.isArray(state.webRules) ? state.webRules : [],
+    lockedApps: Array.isArray(state.lockedApps) ? state.lockedApps : [],
+    devices: Array.isArray(state.devices) ? state.devices : [],
+    lastSyncedAtMs: state.lastSyncedAtMs || 0,
+    hostsStatus: state.hostsStatus || "Ready",
+    syncError: state.syncError || null,
+  };
+}
+
 function broadcastState() {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("amarguard:state", appState);
+    mainWindow.webContents.send("amarguard:state", publicState());
   }
 }
 
@@ -120,8 +252,31 @@ function buildSafeDocId(raw, prefix) {
   return base.slice(0, 120);
 }
 
-function firestoreDocsBase(cfg) {
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.databaseId)}/documents`;
+function firestoreDocsBase() {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(SERVER_CONFIG.projectId)}/databases/${encodeURIComponent(SERVER_CONFIG.databaseId)}/documents`;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = NETWORK_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error("Connection timed out. Please check your internet connection.");
+    }
+    throw new Error("Network unavailable. Please check your internet connection.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function safeJson(res) {
+  try {
+    return await res.json();
+  } catch {
+    return {};
+  }
 }
 
 function toFirestoreValue(val) {
@@ -153,22 +308,50 @@ function decodeDoc(doc) {
   return out;
 }
 
-async function ensureValidSession() {
-  const s = appState.session;
-  const cfg = appState.config;
-  if (!s || !s.uid || !s.refreshToken || !cfg.apiKey) return null;
-  if (Date.now() < (s.expiresAtMs || 0)) return s;
+function isPermanentAuthError(msg) {
+  const upper = String(msg || "").toUpperCase();
+  return (
+    upper.includes("INVALID_REFRESH_TOKEN") ||
+    upper.includes("TOKEN_EXPIRED") ||
+    upper.includes("USER_DISABLED") ||
+    upper.includes("USER_NOT_FOUND")
+  );
+}
 
-  const res = await fetch(
-    `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(cfg.apiKey)}`,
+function clearLocalSession(reason = null) {
+  appState.session = null;
+  appState.profile = null;
+  appState.webRules = [];
+  appState.lockedApps = [];
+  appState.devices = [];
+  appState.syncError = reason;
+  applySystemHostsBlocklist(false, []);
+  saveState(appState);
+  broadcastState();
+}
+
+async function ensureValidSession() {
+  const s = appState?.session;
+  if (!s || !s.uid || !s.refreshToken) return null;
+  if (Date.now() < Number(s.expiresAtMs || 0) && s.idToken) return s;
+
+  const res = await fetchWithTimeout(
+    `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(s.refreshToken)}`,
     }
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || "Session refresh failed");
+  const data = await safeJson(res);
+  if (!res.ok) {
+    const errMsg = data?.error?.message || "Session refresh failed";
+    if (isPermanentAuthError(errMsg)) {
+      clearLocalSession("Your Google session expired. Please sign in again.");
+      return null;
+    }
+    throw new Error(errMsg);
+  }
   appState.session = {
     ...s,
     idToken: data.id_token,
@@ -180,29 +363,28 @@ async function ensureValidSession() {
 }
 
 async function fsGet(idToken, docPath) {
-  const res = await fetch(`${firestoreDocsBase(appState.config)}/${docPath}`, {
+  const res = await fetchWithTimeout(`${firestoreDocsBase()}/${docPath}`, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (res.status === 404) return null;
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Firestore GET failed (${res.status})`);
+  const data = await safeJson(res);
+  if (!res.ok) throw new Error(data?.error?.message || `Cloud read failed (${res.status})`);
   return decodeDoc(data);
 }
 
 async function fsList(idToken, collectionPath) {
-  const res = await fetch(`${firestoreDocsBase(appState.config)}/${collectionPath}?pageSize=200`, {
+  const res = await fetchWithTimeout(`${firestoreDocsBase()}/${collectionPath}?pageSize=200`, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (res.status === 404) return [];
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Firestore LIST failed (${res.status})`);
+  const data = await safeJson(res);
+  if (!res.ok) throw new Error(data?.error?.message || `Cloud list failed (${res.status})`);
   return (data.documents || []).map(decodeDoc).filter(Boolean);
 }
 
 async function fsCommit(idToken, docPath, fieldsMap, { isCreate = false, includeCreatedAt = false } = {}) {
-  const cfg = appState.config;
-  const url = `${firestoreDocsBase(cfg)}:commit`;
-  const fullName = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/${docPath}`;
+  const url = `${firestoreDocsBase()}:commit`;
+  const fullName = `projects/${SERVER_CONFIG.projectId}/databases/${SERVER_CONFIG.databaseId}/documents/${docPath}`;
   const encodedFields = {};
   const fieldPaths = [];
   for (const [k, v] of Object.entries(fieldsMap)) {
@@ -222,62 +404,172 @@ async function fsCommit(idToken, docPath, fieldsMap, { isCreate = false, include
     writeOp.updateMask = { fieldPaths };
     writeOp.currentDocument = { exists: true };
   }
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${idToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ writes: [writeOp] }),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Firestore commit failed (${res.status})`);
+  const data = await safeJson(res);
+  if (!res.ok) throw new Error(data?.error?.message || `Cloud update failed (${res.status})`);
   return data;
 }
 
 async function fsDelete(idToken, docPath) {
-  const res = await fetch(`${firestoreDocsBase(appState.config)}/${docPath}`, {
+  const res = await fetchWithTimeout(`${firestoreDocsBase()}/${docPath}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (!res.ok && res.status !== 404) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data?.error?.message || `Firestore DELETE failed (${res.status})`);
+    const data = await safeJson(res);
+    throw new Error(data?.error?.message || `Cloud delete failed (${res.status})`);
   }
+}
+
+function closeActiveOAuthServer() {
+  if (activeOAuthTimer) {
+    clearTimeout(activeOAuthTimer);
+    activeOAuthTimer = null;
+  }
+  if (activeOAuthServer) {
+    try {
+      activeOAuthServer.close();
+    } catch {
+      // ignore
+    }
+    activeOAuthServer = null;
+  }
+}
+
+function listenOnLoopback(server, preferredPort) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      if (preferredPort !== 0 && (err.code === "EADDRINUSE" || err.code === "EACCES")) {
+        server.removeListener("error", onError);
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve(server.address().port));
+      } else {
+        reject(err);
+      }
+    };
+    server.once("error", onError);
+    server.listen(preferredPort, "127.0.0.1", () => {
+      server.removeListener("error", onError);
+      resolve(server.address().port);
+    });
+  });
+}
+
+function buildOAuthCallbackHtml() {
+  const logoHtml = LOGO_DATA_URI
+    ? `<img src="${LOGO_DATA_URI}" alt="AmarGuard" style="width:64px;height:64px;border-radius:16px;margin-bottom:14px;box-shadow:0 8px 24px rgba(0,0,0,0.45);" />`
+    : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AmarGuard Sign-In</title>
+  <style>
+    body { margin:0; min-height:100vh; display:grid; place-items:center; background:radial-gradient(circle at top, #2a1810, #130d0a 65%); color:#fff7f2; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
+    .card { max-width:420px; text-align:center; background:#1b130e; border:1px solid #3a291f; border-radius:22px; padding:32px 26px; box-shadow:0 20px 50px rgba(0,0,0,0.5); }
+    h2 { margin:0 0 8px; font-size:20px; }
+    p { margin:0; color:#b59a8a; font-size:14px; line-height:1.5; }
+  </style>
+</head>
+<body>
+  <div class="card" id="box">
+    ${logoHtml}
+    <h2 id="title">Completing AmarGuard Sign-In...</h2>
+    <p id="msg">Please wait a moment while we connect your Google account.</p>
+  </div>
+  <script>
+    const hashParams = new URLSearchParams(window.location.hash.slice(1));
+    const queryParams = new URLSearchParams(window.location.search);
+    const idToken = hashParams.get("id_token") || queryParams.get("id_token");
+    const oauthError = hashParams.get("error") || queryParams.get("error");
+    const oauthDesc = hashParams.get("error_description") || queryParams.get("error_description") || "";
+    fetch("/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idToken, oauthError, oauthDesc })
+    })
+    .then(async (r) => {
+      const text = await r.text();
+      if (r.ok) {
+        document.getElementById("title").textContent = "Signed in to AmarGuard!";
+        document.getElementById("msg").textContent = "You can close this browser tab and return to the AmarGuard desktop app.";
+      } else {
+        document.getElementById("title").textContent = "Sign-in did not complete";
+        document.getElementById("msg").textContent = text || "Return to AmarGuard to try again.";
+      }
+    })
+    .catch(() => {
+      document.getElementById("title").textContent = "Sign-in interrupted";
+      document.getElementById("msg").textContent = "Please return to AmarGuard and try again.";
+    });
+  </script>
+</body>
+</html>`;
 }
 
 /**
  * Interactive Google Sign-In via loopback HTTP callback server on 127.0.0.1.
  */
 async function startGoogleSignIn() {
-  const cfg = appState.config;
-  if (!cfg.apiKey || !cfg.oauthClientId) {
-    throw new Error("Configure Firebase Web API Key and Google OAuth Client ID first.");
+  closeActiveOAuthServer();
+
+  if (!SERVER_CONFIG.apiKey || !SERVER_CONFIG.oauthClientId) {
+    throw new Error("AmarGuard cloud sign-in configuration is unavailable.");
   }
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      closeActiveOAuthServer();
+      if (err) reject(err);
+      else resolve(value);
+    };
+
     const server = http.createServer((req, res) => {
       if (req.url && req.url.startsWith("/callback")) {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-        res.end(`<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#130d0a;color:#fff;display:grid;place-items:center;height:100vh">
-          <div><h2>Completing AmarGuard Sign-In...</h2><p>You can close this tab once finished.</p></div>
-          <script>
-            const params = new URLSearchParams(window.location.hash.slice(1));
-            const idToken = params.get("id_token");
-            fetch("/token", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ idToken }) })
-              .then(() => { document.body.innerHTML = "<h2>Signed in to AmarGuard! Return to the desktop app.</h2>"; });
-          </script></body></html>`);
+        res.end(buildOAuthCallbackHtml());
         return;
       }
 
       if (req.url === "/token" && req.method === "POST") {
         let body = "";
-        req.on("data", (chunk) => (body += chunk));
+        req.on("data", (chunk) => {
+          body += chunk;
+          if (body.length > 32_768) req.destroy();
+        });
         req.on("end", async () => {
           try {
-            const { idToken: googleIdToken } = JSON.parse(body || "{}");
-            if (!googleIdToken) throw new Error("Missing Google ID token.");
-            const port = server.address().port;
+            const payload = JSON.parse(body || "{}");
+            if (payload.oauthError) {
+              const reason =
+                payload.oauthError === "access_denied"
+                  ? "Google Sign-In was cancelled."
+                  : `Google Sign-In error: ${payload.oauthDesc || payload.oauthError}`;
+              res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end(reason);
+              finish(new Error(reason));
+              return;
+            }
+            const googleIdToken = payload.idToken;
+            if (!googleIdToken) {
+              const reason = "Google did not return an ID token. Please try signing in again.";
+              res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end(reason);
+              finish(new Error(reason));
+              return;
+            }
+
+            const port = server.address()?.port || PREFERRED_OAUTH_PORT;
             const requestUri = `http://127.0.0.1:${port}/callback`;
-            const authRes = await fetch(
-              `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(cfg.apiKey)}`,
+            const authRes = await fetchWithTimeout(
+              `https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=${encodeURIComponent(SERVER_CONFIG.apiKey)}`,
               {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -289,8 +581,10 @@ async function startGoogleSignIn() {
                 }),
               }
             );
-            const data = await authRes.json();
-            if (!authRes.ok) throw new Error(data?.error?.message || "Firebase Google Sign-In failed");
+            const data = await safeJson(authRes);
+            if (!authRes.ok) {
+              throw new Error(data?.error?.message || "Firebase Google Sign-In failed");
+            }
 
             appState.session = {
               uid: data.localId,
@@ -300,17 +594,32 @@ async function startGoogleSignIn() {
               refreshToken: data.refreshToken,
               expiresAtMs: Date.now() + Number(data.expiresIn || 3600) * 1000 - 60_000,
             };
+            appState.syncError = null;
             saveState(appState);
-            res.writeHead(200);
+
+            res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("OK");
-            server.close();
-            await syncFromCloud();
-            resolve(appState.session);
+
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              mainWindow.show();
+              mainWindow.focus();
+            }
+
+            try {
+              await syncFromCloud();
+            } catch (syncErr) {
+              appState.syncError = syncErr?.message || "Signed in, waiting for cloud sync.";
+              broadcastState();
+            }
+            finish(null, appState.session);
           } catch (err) {
-            res.writeHead(400);
-            res.end("Error");
-            server.close();
-            reject(err);
+            const msg = err?.message || "Google Sign-In failed.";
+            if (!res.headersSent) {
+              res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+              res.end(msg);
+            }
+            finish(new Error(msg));
           }
         });
         return;
@@ -320,18 +629,26 @@ async function startGoogleSignIn() {
       res.end();
     });
 
-    server.listen(0, "127.0.0.1", () => {
-      const port = server.address().port;
-      const redirectUri = `http://127.0.0.1:${port}/callback`;
-      const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-      url.searchParams.set("client_id", cfg.oauthClientId);
-      url.searchParams.set("response_type", "id_token");
-      url.searchParams.set("redirect_uri", redirectUri);
-      url.searchParams.set("scope", "openid email profile");
-      url.searchParams.set("nonce", crypto.randomUUID());
-      url.searchParams.set("prompt", "select_account");
-      shell.openExternal(url.toString());
-    });
+    activeOAuthServer = server;
+    activeOAuthTimer = setTimeout(() => {
+      finish(new Error("Sign-in timed out in browser. Please click Sign in with Google again."));
+    }, OAUTH_TIMEOUT_MS);
+
+    listenOnLoopback(server, PREFERRED_OAUTH_PORT)
+      .then((port) => {
+        const redirectUri = `http://127.0.0.1:${port}/callback`;
+        const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+        url.searchParams.set("client_id", SERVER_CONFIG.oauthClientId);
+        url.searchParams.set("response_type", "id_token");
+        url.searchParams.set("redirect_uri", redirectUri);
+        url.searchParams.set("scope", "openid email profile");
+        url.searchParams.set("nonce", crypto.randomUUID());
+        url.searchParams.set("prompt", "select_account");
+        return shell.openExternal(url.toString());
+      })
+      .catch((err) => {
+        finish(new Error(`Unable to open browser for Google Sign-In: ${err?.message || err}`));
+      });
   });
 }
 
@@ -350,15 +667,17 @@ function applySystemHostsBlocklist(shieldEnabled, webRules) {
       .trimEnd();
 
     let nextContent = stripped + eol;
+    const enabledDomainSet = new Set();
     if (shieldEnabled) {
-      const domains = (webRules || [])
-        .filter((r) => r.enabled && String(r.ruleType).toUpperCase() === "DOMAIN")
-        .map((r) => String(r.pattern || "").trim().toLowerCase())
-        .filter((d) => SAFE_DOMAIN_REGEX.test(d));
+      for (const r of webRules || []) {
+        if (!r?.enabled || String(r.ruleType).toUpperCase() !== "DOMAIN") continue;
+        const d = String(r.pattern || "").trim().toLowerCase();
+        if (SAFE_DOMAIN_REGEX.test(d)) enabledDomainSet.add(d);
+      }
 
-      if (domains.length > 0) {
+      if (enabledDomainSet.size > 0) {
         const lines = [HOSTS_START];
-        for (const d of domains) {
+        for (const d of Array.from(enabledDomainSet).sort()) {
           lines.push(`0.0.0.0 ${d}`);
           if (!d.startsWith("www.")) lines.push(`0.0.0.0 www.${d}`);
         }
@@ -366,9 +685,14 @@ function applySystemHostsBlocklist(shieldEnabled, webRules) {
         nextContent = `${stripped}${eol}${eol}${lines.join(eol)}${eol}`;
       }
     }
-    fs.writeFileSync(hostsPath, nextContent, "utf8");
+
+    // Only write hosts file if its content actually changed (prevents unnecessary disk/AV churn)
+    if (nextContent.replace(/\r\n/g, "\n") !== existing.replace(/\r\n/g, "\n")) {
+      fs.writeFileSync(hostsPath, nextContent, "utf8");
+    }
+
     appState.hostsStatus = shieldEnabled
-      ? `Synced ${(webRules || []).filter((r) => r.enabled).length} rules to ${CURRENT_PLATFORM.label} hosts`
+      ? `Synced ${enabledDomainSet.size} website rule${enabledDomainSet.size === 1 ? "" : "s"} to ${CURRENT_PLATFORM.label} hosts`
       : "Shield paused — hosts rules cleared";
   } catch {
     appState.hostsStatus = CURRENT_PLATFORM.elevateHint;
@@ -376,6 +700,7 @@ function applySystemHostsBlocklist(shieldEnabled, webRules) {
 }
 
 function enforceDesktopProcessLocks() {
+  if (!appState?.session?.uid) return;
   const shieldOn = appState?.profile?.shieldEnabled !== false;
   if (!shieldOn) return;
   const now = Date.now();
@@ -389,20 +714,19 @@ function enforceDesktopProcessLocks() {
   if (activeLocks.length === 0) return;
 
   if (process.platform === "win32") {
-    execFile("tasklist", ["/FO", "CSV", "/NH"], (err, stdout) => {
+    execFile("tasklist", ["/FO", "CSV", "/NH"], { windowsHide: true }, (err, stdout) => {
       if (err || !stdout) return;
       const runningLower = stdout.toLowerCase();
       for (const locked of activeLocks) {
         const exe = String(locked.appIdentifier).toLowerCase();
         if (runningLower.includes(`"${exe}"`)) {
-          execFile("taskkill", ["/IM", exe, "/F"], () => {});
+          execFile("taskkill", ["/IM", exe, "/F"], { windowsHide: true }, () => {});
         }
       }
     });
     return;
   }
 
-  // macOS & Linux safe process check + termination via pgrep / pkill (no shell)
   for (const locked of activeLocks) {
     const procName = String(locked.appIdentifier).trim();
     execFile("pgrep", ["-ix", procName], (err, stdout) => {
@@ -413,7 +737,7 @@ function enforceDesktopProcessLocks() {
   }
 }
 
-async function syncFromCloud() {
+async function performSyncFromCloud() {
   const session = await ensureValidSession();
   if (!session) return appState;
   const uid = session.uid;
@@ -489,14 +813,17 @@ async function syncFromCloud() {
     );
   }
 
+  const updatedDevices = await fsList(session.idToken, `users/${uid}/devices`);
+
   appState = {
     ...appState,
     platform: CURRENT_PLATFORM,
     profile,
     webRules,
     lockedApps,
-    devices: await fsList(session.idToken, `users/${uid}/devices`),
+    devices: updatedDevices,
     lastSyncedAtMs: Date.now(),
+    syncError: null,
   };
   applySystemHostsBlocklist(shieldActive, webRules);
   saveState(appState);
@@ -504,10 +831,21 @@ async function syncFromCloud() {
   return appState;
 }
 
+function syncFromCloud() {
+  if (activeSyncPromise) return activeSyncPromise;
+  activeSyncPromise = performSyncFromCloud().finally(() => {
+    activeSyncPromise = null;
+  });
+  return activeSyncPromise;
+}
+
 function createWindow() {
+  if (process.platform !== "darwin") {
+    Menu.setApplicationMenu(null);
+  }
   mainWindow = new BrowserWindow({
-    width: 1000,
-    height: 720,
+    width: 1020,
+    height: 740,
     minWidth: 760,
     minHeight: 560,
     backgroundColor: "#130d0a",
@@ -517,63 +855,104 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
   });
   mainWindow.loadFile(path.join(__dirname, "renderer", "index.html"));
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
 }
 
-app.whenReady().then(() => {
-  appState = loadState();
-  createWindow();
+function safeHandle(channel, handler) {
+  ipcMain.handle(channel, async (evt, ...args) => {
+    try {
+      const result = await handler(evt, ...args);
+      return { ok: true, state: publicState(result || appState) };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || "Something went wrong. Please try again.",
+        state: publicState(appState),
+      };
+    }
+  });
+}
 
-  syncTimer = setInterval(() => {
-    syncFromCloud().catch(() => {});
-  }, 20_000);
+if (gotSingleInstanceLock) {
+  app.whenReady().then(() => {
+    appState = loadState();
+    createWindow();
 
-  processGuardTimer = setInterval(() => {
-    enforceDesktopProcessLocks();
-  }, 3_000);
+    syncTimer = setInterval(() => {
+      if (appState?.session?.uid) {
+        syncFromCloud().catch((err) => {
+          appState.syncError = err?.message || "Offline — will retry sync automatically.";
+          broadcastState();
+        });
+      }
+    }, 20_000);
 
-  if (appState.session) {
-    syncFromCloud().catch(() => {});
-  }
-});
+    processGuardTimer = setInterval(() => {
+      enforceDesktopProcessLocks();
+    }, 3_000);
 
-app.on("window-all-closed", () => {
-  if (syncTimer) clearInterval(syncTimer);
-  if (processGuardTimer) clearInterval(processGuardTimer);
-  app.quit();
-});
+    if (appState.session?.uid) {
+      syncFromCloud().catch((err) => {
+        appState.syncError = err?.message || "Offline — using cached rules.";
+        broadcastState();
+      });
+    }
+  });
 
-ipcMain.handle("amarguard:getState", () => appState);
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
 
-ipcMain.handle("amarguard:saveConfig", (_evt, nextCfg) => {
-  appState.config = { ...appState.config, ...nextCfg };
-  saveState(appState);
-  broadcastState();
-  return appState;
-});
+  app.on("window-all-closed", () => {
+    closeActiveOAuthServer();
+    if (syncTimer) clearInterval(syncTimer);
+    if (processGuardTimer) clearInterval(processGuardTimer);
+    if (process.platform !== "darwin") {
+      app.quit();
+    }
+  });
+}
 
-ipcMain.handle("amarguard:signIn", async () => {
+safeHandle("amarguard:getState", () => appState);
+
+safeHandle("amarguard:signIn", async () => {
   await startGoogleSignIn();
   return appState;
 });
 
-ipcMain.handle("amarguard:signOut", () => {
-  appState.session = null;
-  appState.profile = null;
-  appState.webRules = [];
-  appState.lockedApps = [];
-  appState.devices = [];
-  applySystemHostsBlocklist(false, []);
-  saveState(appState);
-  broadcastState();
+safeHandle("amarguard:signOut", () => {
+  closeActiveOAuthServer();
+  clearLocalSession(null);
   return appState;
 });
 
-ipcMain.handle("amarguard:syncNow", () => syncFromCloud());
+safeHandle("amarguard:syncNow", async () => {
+  if (!appState?.session?.uid) {
+    throw new Error("Sign in with Google first.");
+  }
+  return syncFromCloud();
+});
 
-ipcMain.handle("amarguard:toggleField", async (_evt, field, value) => {
+safeHandle("amarguard:toggleField", async (_evt, field, value) => {
+  const allowedFields = new Set([
+    "shieldEnabled",
+    "blockYoutubeShorts",
+    "blockInstagramReels",
+    "blockFacebookReels",
+    "blockTiktok",
+    "blockSnapchatSpotlight",
+  ]);
+  if (!allowedFields.has(field)) {
+    throw new Error("Unsupported protection setting.");
+  }
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
   await fsCommit(
@@ -589,24 +968,34 @@ ipcMain.handle("amarguard:toggleField", async (_evt, field, value) => {
   return syncFromCloud();
 });
 
-ipcMain.handle("amarguard:addWebRule", async (_evt, patternInput, ruleType = "DOMAIN") => {
+safeHandle("amarguard:addWebRule", async (_evt, patternInput, ruleType = "DOMAIN") => {
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
+  const normalizedType = ["DOMAIN", "KEYWORD", "IP_ADDRESS"].includes(String(ruleType).toUpperCase())
+    ? String(ruleType).toUpperCase()
+    : "DOMAIN";
   const pattern = String(patternInput || "")
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, "")
     .replace(/^www\./, "")
-    .split("/")[0];
-  if (!pattern) throw new Error("Enter a valid domain or keyword.");
-  const docId = buildSafeDocId(`${ruleType}_${pattern}`, "rule");
+    .split("/")[0]
+    .split("?")[0]
+    .split("#")[0];
+  if (!pattern || pattern.length > 253) {
+    throw new Error("Enter a valid domain (e.g. reddit.com).");
+  }
+  if (normalizedType === "DOMAIN" && !SAFE_DOMAIN_REGEX.test(pattern)) {
+    throw new Error("Enter a valid domain name (letters, numbers, dots, and hyphens only).");
+  }
+  const docId = buildSafeDocId(`${normalizedType}_${pattern}`, "rule");
   const docPath = `users/${session.uid}/web_rules/${docId}`;
   const existing = await fsGet(session.idToken, docPath);
   if (existing) {
     await fsCommit(
       session.idToken,
       docPath,
-      { pattern, ruleType, category: CURRENT_PLATFORM.label, enabled: true, lockedUntilMs: 0 },
+      { pattern, ruleType: normalizedType, category: CURRENT_PLATFORM.label, enabled: true, lockedUntilMs: 0 },
       { isCreate: false }
     );
   } else {
@@ -616,7 +1005,7 @@ ipcMain.handle("amarguard:addWebRule", async (_evt, patternInput, ruleType = "DO
       {
         userId: session.uid,
         pattern,
-        ruleType,
+        ruleType: normalizedType,
         category: CURRENT_PLATFORM.label,
         enabled: true,
         lockedUntilMs: 0,
@@ -628,14 +1017,15 @@ ipcMain.handle("amarguard:addWebRule", async (_evt, patternInput, ruleType = "DO
   return syncFromCloud();
 });
 
-ipcMain.handle("amarguard:deleteWebRule", async (_evt, docId) => {
+safeHandle("amarguard:deleteWebRule", async (_evt, docId) => {
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
+  if (!docId || typeof docId !== "string") throw new Error("Invalid rule ID.");
   await fsDelete(session.idToken, `users/${session.uid}/web_rules/${docId}`);
   return syncFromCloud();
 });
 
-ipcMain.handle("amarguard:lockDesktopApp", async (_evt, procInput, appNameInput) => {
+safeHandle("amarguard:lockDesktopApp", async (_evt, procInput, appNameInput) => {
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
 
@@ -693,9 +1083,10 @@ ipcMain.handle("amarguard:lockDesktopApp", async (_evt, procInput, appNameInput)
   return syncFromCloud();
 });
 
-ipcMain.handle("amarguard:unlockDesktopApp", async (_evt, docId) => {
+safeHandle("amarguard:unlockDesktopApp", async (_evt, docId) => {
   const session = await ensureValidSession();
   if (!session) throw new Error("Sign in with Google first.");
+  if (!docId || typeof docId !== "string") throw new Error("Invalid app lock ID.");
   await fsDelete(session.idToken, `users/${session.uid}/locked_apps/${docId}`);
   return syncFromCloud();
 });

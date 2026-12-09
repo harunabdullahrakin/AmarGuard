@@ -106,3 +106,15 @@ npm start
 firebase emulators:start --only firestore --project demo-no-project
 FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 ```
+
+---
+
+## Self-Hosting (Using Your Own Firebase Project)
+
+All official AmarGuard builds (Android, Chrome Extension, Windows, macOS, and Linux) ship preconfigured to work out of the box—users just click **Sign in with Google**.
+
+If you fork this repository and want to connect AmarGuard to your **own** Firebase project:
+
+1. **Local builds**: Copy `.env.example` to `.env` and fill in `AMARGUARD_FIREBASE_PROJECT_ID`, `AMARGUARD_FIRESTORE_DATABASE_ID`, `AMARGUARD_FIREBASE_WEB_API_KEY`, and `AMARGUARD_GOOGLE_OAUTH_CLIENT_ID`. For Android, also replace `app/google-services.json` with your Firebase project's file.
+2. **GitHub Actions releases**: Add those same 4 keys (plus `GOOGLE_SERVICES_JSON` for Android) under **Settings → Secrets and variables → Actions** and re-run the release workflow.
+

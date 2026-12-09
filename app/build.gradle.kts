@@ -20,6 +20,48 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    // When google-services.json is absent (for example in a CI build without GOOGLE_SERVICES_JSON),
+    // automatically provide AmarGuard's built-in Firebase client resources (or optional .env/CI overrides)
+    // so FirebaseInitProvider and Google Sign-In always initialize cleanly without crashing.
+    if (!file("google-services.json").exists()) {
+      fun resolveOverride(key: String, fallback: String): String {
+        val fromEnv = System.getenv(key)?.trim()
+        if (!fromEnv.isNullOrEmpty()) return fromEnv
+        val dotEnvFile = rootProject.file(".env")
+        if (dotEnvFile.exists()) {
+          val match = dotEnvFile.readLines()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("$key=") && !it.startsWith("#") }
+            ?.substringAfter("=")
+            ?.trim()
+            ?.trim('"', '\'')
+          if (!match.isNullOrEmpty()) return match
+        }
+        return fallback
+      }
+      val fbProjectId = resolveOverride("AMARGUARD_FIREBASE_PROJECT_ID", "gen-lang-client-0498950922")
+      val fbApiKey = resolveOverride("AMARGUARD_FIREBASE_WEB_API_KEY", "AIzaSyDe1L2RBBzizy5yudbX5Cg-ziSwXGpGJvs")
+      val fbWebClientId = resolveOverride(
+        "AMARGUARD_GOOGLE_OAUTH_CLIENT_ID",
+        "215267101570-9q18odt4vh0ja57ci5d5tl2cd8aqk9al.apps.googleusercontent.com"
+      )
+      val fbAndroidAppId = resolveOverride(
+        "AMARGUARD_FIREBASE_ANDROID_APP_ID",
+        "1:215267101570:android:e0f4f652522d7608ee1d9b"
+      )
+      val fbSenderId = resolveOverride("AMARGUARD_FIREBASE_GCM_SENDER_ID", "215267101570")
+      val fbStorageBucket = resolveOverride(
+        "AMARGUARD_FIREBASE_STORAGE_BUCKET",
+        "$fbProjectId.firebasestorage.app"
+      )
+      resValue("string", "google_app_id", fbAndroidAppId)
+      resValue("string", "google_api_key", fbApiKey)
+      resValue("string", "project_id", fbProjectId)
+      resValue("string", "gcm_defaultSenderId", fbSenderId)
+      resValue("string", "google_storage_bucket", fbStorageBucket)
+      resValue("string", "default_web_client_id", fbWebClientId)
+    }
   }
 
   // Release and debug signing configurations.
