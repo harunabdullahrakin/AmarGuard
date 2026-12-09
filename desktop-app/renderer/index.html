@@ -82,12 +82,16 @@
         </section>
 
         <section class="card">
-          <h3>Chrome Extension Uninstall Lock</h3>
+          <h3>Chrome Extension (Organization Admin Lock)</h3>
           <p class="muted small">
-            Lock the AmarGuard Chrome Extension with an OS Managed Policy so it cannot be removed or disabled until your approval timer finishes and you approve uninstall here.
+            Force-installs AmarGuard as an Organization Administrator across Chrome, Edge, and Brave so users cannot uninstall, disable, enable Developer Mode, or modify extension files until the approval timer finishes here.
           </p>
-          <div class="inline-form">
-            <input id="extIdInput" type="text" placeholder="32-char Chrome Extension ID (from extension popup)" />
+          <div class="inline-form" style="margin-bottom: 8px;">
+            <select id="extSourceSelect" class="select-input" style="flex: 1;">
+              <option value="chrome_web_store">Chrome Web Store ID (All Windows / macOS / Linux)</option>
+              <option value="bundled_crx">Bundled Signed CRX3 (Auto-Install Enterprise Package)</option>
+              <option value="custom_url">Custom Enterprise Update XML URL</option>
+            </select>
             <select id="extCooldownSelect" class="select-input">
               <option value="15">15 min</option>
               <option value="60">1 hour</option>
@@ -95,14 +99,27 @@
               <option value="1440">24 hours</option>
             </select>
           </div>
+          <div id="extIdRow" class="inline-form" style="margin-bottom: 8px;">
+            <input id="extIdInput" type="text" placeholder="32-char Chrome Extension ID (from Chrome Web Store or extension popup)" />
+          </div>
+          <div id="extUpdateUrlRow" class="inline-form hidden" style="margin-bottom: 8px;">
+            <input id="extUpdateUrlInput" type="text" placeholder="https://.../amarguard-chrome-updates.xml" />
+          </div>
+          <label class="toggle" style="margin-bottom: 8px;">
+            <span>Block Incognito &amp; Guest Mode bypass</span>
+            <input id="extBlockBypassToggle" type="checkbox" checked />
+          </label>
           <p id="extLockStatus" class="muted small"></p>
           <p id="extPolicyStatus" class="muted small"></p>
+          <p id="extSourceHint" class="muted small"></p>
           <p id="extLockError" class="error hidden"></p>
           <div class="btn-row">
-            <button id="lockExtBtn" class="btn primary">Lock Extension</button>
+            <button id="lockExtBtn" class="btn primary">Install &amp; Lock as Org Admin</button>
             <button id="requestExtUnlockBtn" class="btn secondary hidden">Request Uninstall</button>
             <button id="approveExtUninstallBtn" class="btn danger hidden">Approve Uninstall</button>
             <button id="cancelExtUnlockBtn" class="btn secondary hidden">Cancel Timer</button>
+            <button id="repairExtPolicyBtn" class="btn secondary hidden">Repair Policy</button>
+            <button id="verifyExtPolicyBtn" class="btn secondary hidden">Verify Policy</button>
           </div>
         </section>
 

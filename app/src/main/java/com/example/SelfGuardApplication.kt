@@ -102,7 +102,7 @@ class SelfGuardApplication : Application() {
         const val CHANNEL_GUARD_STATUS = "self_guard_status"
         const val CHANNEL_GUARD_ALERTS = "self_guard_alerts"
 
-        private const val BUILTIN_FIREBASE_APP_ID = "1:215267101570:android:e0f4f652522d7608ee1d9b"
+        private const val BUILTIN_FIREBASE_APP_ID = "1:215267101570:android:742dbfc7b517ec7dee1d9b"
         private const val BUILTIN_FIREBASE_API_KEY = "AIzaSyDe1L2RBBzizy5yudbX5Cg-ziSwXGpGJvs"
         private const val BUILTIN_FIREBASE_PROJECT_ID = "gen-lang-client-0498950922"
         private const val BUILTIN_FIREBASE_SENDER_ID = "215267101570"

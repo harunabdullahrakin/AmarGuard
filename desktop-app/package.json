@@ -26,9 +26,22 @@
     "files": [
       "main.js",
       "preload.js",
+      "crx3-packager.js",
+      "extension-policy.js",
       "config.json",
       "assets/**/*",
       "renderer/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../chrome-extension",
+        "to": "chrome-extension",
+        "filter": [
+          "**/*",
+          "!README.md",
+          "!**/.DS_Store"
+        ]
+      }
     ],
     "directories": {
       "output": "dist"

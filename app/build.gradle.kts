@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.selfguard.kestrel"
+    applicationId = "com.amarguard.rakinisawsome"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
@@ -48,7 +48,7 @@ android {
       )
       val fbAndroidAppId = resolveOverride(
         "AMARGUARD_FIREBASE_ANDROID_APP_ID",
-        "1:215267101570:android:e0f4f652522d7608ee1d9b"
+        "1:215267101570:android:742dbfc7b517ec7dee1d9b"
       )
       val fbSenderId = resolveOverride("AMARGUARD_FIREBASE_GCM_SENDER_ID", "215267101570")
       val fbStorageBucket = resolveOverride(

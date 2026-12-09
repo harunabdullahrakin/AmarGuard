@@ -5,6 +5,18 @@ const os = require("node:os");
 const http = require("node:http");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
+const {
+  getOrCreateSigningKeyPem,
+  packExtensionToCrx3,
+  buildUpdateManifestXml,
+} = require("./crx3-packager");
+const {
+  SAFE_CHROME_EXT_ID_REGEX,
+  CHROME_WEB_STORE_UPDATE_URL,
+  applyOrganizationExtensionPolicy,
+  removeOrganizationExtensionPolicy,
+  verifyOrganizationExtensionPolicy,
+} = require("./extension-policy");
 
 // Built-in AmarGuard server configuration (public Firebase client config).
 // Self-hosters can override these values via desktop-app/config.json, a local .env file,
@@ -70,6 +82,10 @@ function loadServerConfig() {
     databaseId: pick("AMARGUARD_FIRESTORE_DATABASE_ID", "databaseId"),
     apiKey: pick("AMARGUARD_FIREBASE_WEB_API_KEY", "apiKey"),
     oauthClientId: pick("AMARGUARD_GOOGLE_OAUTH_CLIENT_ID", "oauthClientId"),
+    chromeExtensionId: String(env.CWS_EXTENSION_ID || env.AMARGUARD_CHROME_EXTENSION_ID || fileCfg.chromeExtensionId || "")
+      .trim()
+      .toLowerCase(),
+    chromeExtensionUpdateUrl: String(env.AMARGUARD_CHROME_UPDATE_URL || fileCfg.chromeExtensionUpdateUrl || "").trim(),
   };
 }
 
@@ -121,12 +137,11 @@ const HOSTS_END = "# END AMARGUARD SYNCED BLOCKLIST";
 const SAFE_WIN_EXE_REGEX = /^[a-zA-Z0-9._\-]{1,120}\.exe$/i;
 const SAFE_UNIX_PROC_REGEX = /^[a-zA-Z0-9._\-]{1,120}$/;
 const SAFE_DOMAIN_REGEX = /^[a-z0-9.-]{1,253}$/;
-const SAFE_CHROME_EXT_ID_REGEX = /^[a-p]{32}$/;
 const ALLOWED_EXT_COOLDOWNS = new Set([15, 60, 360, 1440]);
-const CHROME_EXT_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
 const NETWORK_TIMEOUT_MS = 15_000;
 const OAUTH_TIMEOUT_MS = 180_000;
 const PREFERRED_OAUTH_PORT = 48155;
+const EXTENSION_AUTHORITY_PORT = 48156;
 
 let mainWindow = null;
 let syncTimer = null;
@@ -135,6 +150,8 @@ let activeSyncPromise = null;
 let activeOAuthServer = null;
 let activeOAuthTimer = null;
 let pendingExternalAuth = null;
+let extensionAuthorityServer = null;
+let bundledCrxCache = null;
 
 // Global crash guards so transient network/FS errors never kill the desktop app
 process.on("uncaughtException", (err) => {
@@ -174,9 +191,14 @@ const DEFAULT_LOCAL_PROFILE = {
 const DEFAULT_EXTENSION_LOCK = {
   enabled: false,
   extensionId: "",
+  installSource: "bundled_crx",
+  updateUrl: "",
+  blockBypassModes: true,
   cooldownMinutes: 15,
   unlockRequestedAtMs: 0,
   unlockReadyAtMs: 0,
+  policyVerified: false,
+  policyBrowsers: [],
   policyStatus: "Not locked",
 };
 
@@ -185,12 +207,20 @@ function sanitizeExtensionLock(raw) {
   const extId = String(raw.extensionId || "").trim().toLowerCase();
   const validExtId = SAFE_CHROME_EXT_ID_REGEX.test(extId) ? extId : "";
   const mins = ALLOWED_EXT_COOLDOWNS.has(Number(raw.cooldownMinutes)) ? Number(raw.cooldownMinutes) : 15;
+  const source = ["bundled_crx", "chrome_web_store", "custom_url"].includes(String(raw.installSource))
+    ? String(raw.installSource)
+    : "bundled_crx";
   return {
     enabled: Boolean(raw.enabled) && Boolean(validExtId),
     extensionId: validExtId,
+    installSource: source,
+    updateUrl: typeof raw.updateUrl === "string" ? raw.updateUrl.trim() : "",
+    blockBypassModes: raw.blockBypassModes !== false,
     cooldownMinutes: mins,
     unlockRequestedAtMs: Number(raw.unlockRequestedAtMs || 0),
     unlockReadyAtMs: Number(raw.unlockReadyAtMs || 0),
+    policyVerified: Boolean(raw.policyVerified),
+    policyBrowsers: Array.isArray(raw.policyBrowsers) ? raw.policyBrowsers.map(String) : [],
     policyStatus: typeof raw.policyStatus === "string" ? raw.policyStatus : "Not locked",
   };
 }
@@ -274,7 +304,14 @@ function publicState(state = appState) {
     webRules: Array.isArray(state.webRules) ? state.webRules : [],
     lockedApps: Array.isArray(state.lockedApps) ? state.lockedApps : [],
     devices: Array.isArray(state.devices) ? state.devices : [],
-    extensionLock: sanitizeExtensionLock(state.extensionLock),
+    extensionLock: {
+      ...sanitizeExtensionLock(state.extensionLock),
+      bundledExtensionAvailable: Boolean(bundledCrxCache?.crxBuffer),
+      bundledExtensionId: bundledCrxCache?.extensionId || "",
+      bundledUpdateUrl: `http://127.0.0.1:${EXTENSION_AUTHORITY_PORT}/updates.xml`,
+      configuredCwsId: SERVER_CONFIG.chromeExtensionId || "",
+      configuredCustomUpdateUrl: SERVER_CONFIG.chromeExtensionUpdateUrl || "",
+    },
     pendingAuth: pendingExternalAuth
       ? {
           mode: pendingExternalAuth.mode,
@@ -790,42 +827,21 @@ async function startGoogleSignIn() {
   });
   activeOAuthServer = server;
 
-  let authInit = null;
-  let continueUri = "";
-  let mode = "loopback";
-
-  // Tier 1: Try direct loopback redirect (works automatically in every browser once authorized in Firebase)
-  const loopbackCandidates = [
-    `http://127.0.0.1:${port}/auth/callback`,
-    `http://localhost:${port}/auth/callback`,
-  ];
-  for (const candidate of loopbackCandidates) {
-    try {
-      authInit = await createFirebaseGoogleAuthUri(candidate);
-      continueUri = candidate;
-      mode = "loopback";
-      break;
-    } catch (err) {
-      const code = String(err?.firebaseCode || err?.message || "").toUpperCase();
-      if (!code.includes("UNAUTHORIZED_DOMAIN") && !code.includes("INVALID_CONTINUE_URI")) {
-        closeActiveOAuthServer();
-        throw err;
-      }
-    }
+  // Always use Firebase's authorized auth handler URI so Google OAuth never rejects
+  // with Error 400: redirect_uri_mismatch on unregistered loopback redirect URIs.
+  // The user still signs in inside their real external browser, and the AmarGuard
+  // Chrome Extension automatically hands the callback back to 127.0.0.1:48155
+  // (with a manual copy/paste fallback if the extension isn't installed).
+  const firebaseHandler = `https://${SERVER_CONFIG.projectId}.firebaseapp.com/__/auth/handler`;
+  let authInit;
+  try {
+    authInit = await createFirebaseGoogleAuthUri(firebaseHandler);
+  } catch (err) {
+    closeActiveOAuthServer();
+    throw err;
   }
-
-  // Tier 2: External browser via Firebase's built-in authorized handler + automatic Chrome extension loopback handoff
-  if (!authInit) {
-    const firebaseHandler = `https://${SERVER_CONFIG.projectId}.firebaseapp.com/__/auth/handler`;
-    try {
-      authInit = await createFirebaseGoogleAuthUri(firebaseHandler);
-      continueUri = firebaseHandler;
-      mode = "external_bridge";
-    } catch (err) {
-      closeActiveOAuthServer();
-      throw err;
-    }
-  }
+  const continueUri = firebaseHandler;
+  const mode = "external_bridge";
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -950,120 +966,144 @@ function enforceDesktopProcessLocks() {
   }
 }
 
-function execFileAsync(file, args, options = {}) {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, options, (err, stdout, stderr) => {
-      if (err) {
-        const detail = String(stderr || stdout || err.message || "").trim();
-        reject(new Error(detail || err.message));
+function resolveBundledExtensionDir() {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, "chrome-extension") : "",
+    path.join(__dirname, "bundled-extension"),
+    path.join(__dirname, "..", "chrome-extension"),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(path.join(dir, "manifest.json"))) {
+        return dir;
+      }
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+function ensureBundledCrx3() {
+  if (bundledCrxCache?.crxBuffer) return bundledCrxCache;
+  const extDir = resolveBundledExtensionDir();
+  if (!extDir) return null;
+  try {
+    const keyPath = path.join(app.getPath("userData"), "amarguard-chrome-signing-key.pem");
+    const privateKeyPem = getOrCreateSigningKeyPem(keyPath);
+    const packed = packExtensionToCrx3(extDir, privateKeyPem);
+    const crxUrl = `http://127.0.0.1:${EXTENSION_AUTHORITY_PORT}/amarguard-extension.crx`;
+    const updatesXml = buildUpdateManifestXml(packed.extensionId, crxUrl, packed.version);
+    bundledCrxCache = {
+      ...packed,
+      updatesXml,
+      updateUrl: `http://127.0.0.1:${EXTENSION_AUTHORITY_PORT}/updates.xml`,
+    };
+    return bundledCrxCache;
+  } catch (err) {
+    console.warn("Could not pack bundled Chrome extension CRX3:", err?.message || err);
+    return null;
+  }
+}
+
+function startExtensionAuthorityServer() {
+  if (extensionAuthorityServer) return;
+  const server = http.createServer((req, res) => {
+    try {
+      const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${EXTENSION_AUTHORITY_PORT}`);
+      if (req.method === "GET" && reqUrl.pathname === "/policy/status") {
+        const lock = sanitizeExtensionLock(appState?.extensionLock);
+        const now = Date.now();
+        sendLoopbackJson(res, 200, {
+          app: "AmarGuardDesktop",
+          managedLockEnabled: lock.enabled,
+          extensionId: lock.extensionId,
+          installSource: lock.installSource,
+          uninstallAllowed: !lock.enabled,
+          unlockReadyAtMs: lock.unlockReadyAtMs,
+          cooldownMinutes: lock.cooldownMinutes,
+          policyVerified: lock.policyVerified,
+          serverTimeMs: now,
+        });
         return;
       }
-      resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
-    });
+
+      if (req.method === "GET" && reqUrl.pathname === "/updates.xml") {
+        const packed = ensureBundledCrx3();
+        if (!packed) {
+          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Bundled AmarGuard CRX3 package unavailable.");
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/xml; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(packed.updatesXml);
+        return;
+      }
+
+      if (req.method === "GET" && reqUrl.pathname === "/amarguard-extension.crx") {
+        const packed = ensureBundledCrx3();
+        if (!packed) {
+          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Bundled AmarGuard CRX3 binary unavailable.");
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/x-chrome-extension",
+          "Content-Length": packed.crxBuffer.length,
+          "Cache-Control": "no-store",
+        });
+        res.end(packed.crxBuffer);
+        return;
+      }
+
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+    } catch {
+      res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Internal error");
+    }
   });
+  server.on("error", (err) => {
+    console.warn("Extension authority/update server could not bind:", err?.message || err);
+  });
+  server.listen(EXTENSION_AUTHORITY_PORT, "127.0.0.1");
+  extensionAuthorityServer = server;
 }
 
-async function applyChromeExtensionPolicy(extensionId) {
-  if (!SAFE_CHROME_EXT_ID_REGEX.test(extensionId)) {
-    throw new Error("Enter a valid 32-character Chrome Extension ID (letters a-p).");
-  }
-
-  if (process.platform === "win32") {
-    const key = `HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionSettings\\${extensionId}`;
+function closeExtensionAuthorityServer() {
+  if (extensionAuthorityServer) {
     try {
-      await execFileAsync(
-        "reg.exe",
-        ["add", key, "/v", "installation_mode", "/t", "REG_SZ", "/d", "force_installed", "/f"],
-        { windowsHide: true }
-      );
-      await execFileAsync(
-        "reg.exe",
-        ["add", key, "/v", "update_url", "/t", "REG_SZ", "/d", CHROME_EXT_UPDATE_URL, "/f"],
-        { windowsHide: true }
-      );
-      return "OS Chrome Managed Policy active (Windows Registry). Restart Chrome to enforce.";
+      extensionAuthorityServer.close();
     } catch {
-      return "Timer lock active — run AmarGuard as Administrator to apply Windows Chrome Managed Policy.";
+      // ignore
     }
+    extensionAuthorityServer = null;
   }
+}
 
-  if (process.platform === "darwin") {
-    const plistPath = "/Library/Managed Preferences/com.google.Chrome.plist";
-    const buddy = "/usr/libexec/PlistBuddy";
-    try {
-      await execFileAsync(buddy, ["-c", `Delete :ExtensionSettings:${extensionId}`, plistPath]).catch(() => {});
-      await execFileAsync(buddy, ["-c", "Add :ExtensionSettings dict", plistPath]).catch(() => {});
-      await execFileAsync(buddy, ["-c", `Add :ExtensionSettings:${extensionId} dict`, plistPath]);
-      await execFileAsync(buddy, [
-        "-c",
-        `Add :ExtensionSettings:${extensionId}:installation_mode string force_installed`,
-        plistPath,
-      ]);
-      await execFileAsync(buddy, [
-        "-c",
-        `Add :ExtensionSettings:${extensionId}:update_url string ${CHROME_EXT_UPDATE_URL}`,
-        plistPath,
-      ]);
-      return "OS Chrome Managed Policy active (macOS Managed Preferences). Restart Chrome to enforce.";
-    } catch {
-      return "Timer lock active — run AmarGuard with admin privileges to write macOS Chrome Managed Policy.";
-    }
-  }
-
-  // Linux managed Chrome policy file
-  const policyDir = "/etc/opt/chrome/policies/managed";
-  const policyFile = path.join(policyDir, "amarguard_extension_lock.json");
+async function refreshExtensionPolicyVerification() {
+  const current = sanitizeExtensionLock(appState?.extensionLock);
+  if (!current.extensionId) return current;
   try {
-    fs.mkdirSync(policyDir, { recursive: true });
-    const policyPayload = {
-      ExtensionSettings: {
-        [extensionId]: {
-          installation_mode: "force_installed",
-          update_url: CHROME_EXT_UPDATE_URL,
-        },
-      },
+    const check = await verifyOrganizationExtensionPolicy(current.extensionId);
+    appState.extensionLock = {
+      ...current,
+      policyVerified: check.verified,
+      policyBrowsers: check.browsers,
+      policyStatus: check.verified
+        ? check.detail
+        : current.enabled
+          ? check.detail
+          : current.policyStatus,
     };
-    fs.writeFileSync(policyFile, JSON.stringify(policyPayload, null, 2), { encoding: "utf8", mode: 0o644 });
-    return "OS Chrome Managed Policy active (/etc/opt/chrome/policies/managed). Restart Chrome to enforce.";
+    saveState(appState);
+    broadcastState();
+    return appState.extensionLock;
   } catch {
-    return "Timer lock active — run AmarGuard with sudo/root privileges to write Linux Chrome Managed Policy.";
-  }
-}
-
-async function removeChromeExtensionPolicy(extensionId) {
-  if (!SAFE_CHROME_EXT_ID_REGEX.test(extensionId)) {
-    return "Extension uninstall approved.";
-  }
-
-  if (process.platform === "win32") {
-    const key = `HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionSettings\\${extensionId}`;
-    try {
-      await execFileAsync("reg.exe", ["delete", key, "/f"], { windowsHide: true });
-      return "Uninstall approved — Windows Chrome policy removed. Restart Chrome to remove extension.";
-    } catch {
-      return "Uninstall approved. If policy was set as Administrator, run as Administrator once to clear Windows Registry policy.";
-    }
-  }
-
-  if (process.platform === "darwin") {
-    const plistPath = "/Library/Managed Preferences/com.google.Chrome.plist";
-    const buddy = "/usr/libexec/PlistBuddy";
-    try {
-      await execFileAsync(buddy, ["-c", `Delete :ExtensionSettings:${extensionId}`, plistPath]);
-      return "Uninstall approved — macOS Chrome policy removed. Restart Chrome to remove extension.";
-    } catch {
-      return "Uninstall approved. Run with admin privileges if macOS Chrome Managed Policy is still present.";
-    }
-  }
-
-  const policyFile = "/etc/opt/chrome/policies/managed/amarguard_extension_lock.json";
-  try {
-    if (fs.existsSync(policyFile)) {
-      fs.unlinkSync(policyFile);
-    }
-    return "Uninstall approved — Linux Chrome policy removed. Restart Chrome to remove extension.";
-  } catch {
-    return "Uninstall approved. Remove /etc/opt/chrome/policies/managed/amarguard_extension_lock.json with sudo if needed.";
+    return current;
   }
 }
 
@@ -1212,7 +1252,13 @@ function safeHandle(channel, handler) {
 if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
     appState = loadState();
+    ensureBundledCrx3();
+    startExtensionAuthorityServer();
     createWindow();
+
+    if (appState.extensionLock?.enabled) {
+      refreshExtensionPolicyVerification().catch(() => {});
+    }
 
     syncTimer = setInterval(() => {
       if (appState?.session?.uid) {
@@ -1243,6 +1289,7 @@ if (gotSingleInstanceLock) {
 
   app.on("window-all-closed", () => {
     closeActiveOAuthServer();
+    closeExtensionAuthorityServer();
     if (syncTimer) clearInterval(syncTimer);
     if (processGuardTimer) clearInterval(processGuardTimer);
     if (process.platform !== "darwin") {
@@ -1515,11 +1562,7 @@ safeHandle("amarguard:unlockDesktopApp", async (_evt, docId) => {
   return syncFromCloud();
 });
 
-safeHandle("amarguard:lockExtension", async (_evt, extensionIdInput, cooldownMinutesInput) => {
-  const extId = String(extensionIdInput || "").trim().toLowerCase();
-  if (!SAFE_CHROME_EXT_ID_REGEX.test(extId)) {
-    throw new Error("Enter the 32-character Chrome Extension ID shown inside the AmarGuard extension popup.");
-  }
+safeHandle("amarguard:lockExtension", async (_evt, extensionIdInput, cooldownMinutesInput, options = {}) => {
   const mins = ALLOWED_EXT_COOLDOWNS.has(Number(cooldownMinutesInput))
     ? Number(cooldownMinutesInput)
     : 15;
@@ -1527,17 +1570,105 @@ safeHandle("amarguard:lockExtension", async (_evt, extensionIdInput, cooldownMin
   if (current.enabled && mins < current.cooldownMinutes) {
     throw new Error("Cannot shorten the uninstall timer while extension lock is active.");
   }
-  const policyStatus = await applyChromeExtensionPolicy(extId);
+
+  const blockBypassModes = options?.blockBypassModes !== false;
+  const requestedSource = String(options?.installSource || "").trim();
+  const customUrlInput = String(options?.customUpdateUrl || "").trim();
+  let extId = String(extensionIdInput || "").trim().toLowerCase();
+  let installSource = requestedSource;
+  let updateUrl = CHROME_WEB_STORE_UPDATE_URL;
+
+  if (installSource === "bundled_crx" || (!installSource && !extId)) {
+    const packed = ensureBundledCrx3();
+    if (!packed) {
+      throw new Error(
+        "Bundled Chrome Extension files were not found. Enter a Chrome Web Store Extension ID instead."
+      );
+    }
+    startExtensionAuthorityServer();
+    installSource = "bundled_crx";
+    extId = packed.extensionId;
+    updateUrl = packed.updateUrl;
+  } else if (installSource === "custom_url" || customUrlInput) {
+    if (!SAFE_CHROME_EXT_ID_REGEX.test(extId)) {
+      throw new Error("Enter the 32-character Chrome Extension ID matching your signed CRX3 package.");
+    }
+    if (!/^https?:\/\//i.test(customUrlInput)) {
+      throw new Error("Enter a valid HTTPS (or local HTTP) updates.xml manifest URL.");
+    }
+    installSource = "custom_url";
+    updateUrl = customUrlInput;
+  } else {
+    installSource = "chrome_web_store";
+    if (!extId && SERVER_CONFIG.chromeExtensionId) {
+      extId = SERVER_CONFIG.chromeExtensionId;
+    }
+    if (!SAFE_CHROME_EXT_ID_REGEX.test(extId)) {
+      throw new Error(
+        "Enter the 32-character Chrome Web Store Extension ID, or choose Bundled Enterprise CRX3."
+      );
+    }
+    updateUrl = CHROME_WEB_STORE_UPDATE_URL;
+  }
+
+  const applied = await applyOrganizationExtensionPolicy({
+    extensionId: extId,
+    updateUrl,
+    blockBypassModes,
+  });
+  const verification = await verifyOrganizationExtensionPolicy(extId);
+
   appState.extensionLock = {
     enabled: true,
     extensionId: extId,
+    installSource,
+    updateUrl,
+    blockBypassModes,
     cooldownMinutes: mins,
     unlockRequestedAtMs: 0,
     unlockReadyAtMs: 0,
-    policyStatus,
+    policyVerified: verification.verified,
+    policyBrowsers: verification.browsers,
+    policyStatus: applied.message,
   };
   saveState(appState);
   broadcastState();
+  return appState;
+});
+
+safeHandle("amarguard:repairExtensionPolicy", async () => {
+  const current = sanitizeExtensionLock(appState.extensionLock);
+  if (!current.enabled || !current.extensionId) {
+    throw new Error("Extension organization lock is not active yet.");
+  }
+  let updateUrl = current.updateUrl || CHROME_WEB_STORE_UPDATE_URL;
+  if (current.installSource === "bundled_crx") {
+    const packed = ensureBundledCrx3();
+    if (packed) {
+      startExtensionAuthorityServer();
+      updateUrl = packed.updateUrl;
+    }
+  }
+  const applied = await applyOrganizationExtensionPolicy({
+    extensionId: current.extensionId,
+    updateUrl,
+    blockBypassModes: current.blockBypassModes,
+  });
+  const verification = await verifyOrganizationExtensionPolicy(current.extensionId);
+  appState.extensionLock = {
+    ...current,
+    updateUrl,
+    policyVerified: verification.verified,
+    policyBrowsers: verification.browsers,
+    policyStatus: applied.message,
+  };
+  saveState(appState);
+  broadcastState();
+  return appState;
+});
+
+safeHandle("amarguard:verifyExtensionPolicy", async () => {
+  await refreshExtensionPolicyVerification();
   return appState;
 });
 
@@ -1585,14 +1716,16 @@ safeHandle("amarguard:approveExtensionUninstall", async () => {
       : current.cooldownMinutes;
     throw new Error(`Uninstall cannot be approved yet. Wait ${minsLeft} min for the timer to finish.`);
   }
-  const policyStatus = await removeChromeExtensionPolicy(current.extensionId);
+  const removed = await removeOrganizationExtensionPolicy(current.extensionId);
+  const verification = await verifyOrganizationExtensionPolicy(current.extensionId);
   appState.extensionLock = {
+    ...current,
     enabled: false,
-    extensionId: current.extensionId,
-    cooldownMinutes: current.cooldownMinutes,
     unlockRequestedAtMs: 0,
     unlockReadyAtMs: 0,
-    policyStatus,
+    policyVerified: verification.verified,
+    policyBrowsers: verification.browsers,
+    policyStatus: removed.message,
   };
   saveState(appState);
   broadcastState();

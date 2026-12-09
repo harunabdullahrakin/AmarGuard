@@ -23,15 +23,23 @@ const procInput = document.getElementById("procInput");
 const domainInput = document.getElementById("domainInput");
 const lockProcBtn = document.getElementById("lockProcBtn");
 const addDomainBtn = document.getElementById("addDomainBtn");
+const extSourceSelect = document.getElementById("extSourceSelect");
+const extIdRow = document.getElementById("extIdRow");
 const extIdInput = document.getElementById("extIdInput");
+const extUpdateUrlRow = document.getElementById("extUpdateUrlRow");
+const extUpdateUrlInput = document.getElementById("extUpdateUrlInput");
+const extBlockBypassToggle = document.getElementById("extBlockBypassToggle");
 const extCooldownSelect = document.getElementById("extCooldownSelect");
 const extLockStatus = document.getElementById("extLockStatus");
 const extPolicyStatus = document.getElementById("extPolicyStatus");
+const extSourceHint = document.getElementById("extSourceHint");
 const extLockError = document.getElementById("extLockError");
 const lockExtBtn = document.getElementById("lockExtBtn");
 const requestExtUnlockBtn = document.getElementById("requestExtUnlockBtn");
 const approveExtUninstallBtn = document.getElementById("approveExtUninstallBtn");
 const cancelExtUnlockBtn = document.getElementById("cancelExtUnlockBtn");
+const repairExtPolicyBtn = document.getElementById("repairExtPolicyBtn");
+const verifyExtPolicyBtn = document.getElementById("verifyExtPolicyBtn");
 let latestState = null;
 
 function cleanError(err) {
@@ -243,55 +251,134 @@ function renderState(state) {
     }
   }
 
-  // Render Chrome Extension Uninstall Lock state
+  // Render Chrome Extension Organization Administrator Lock state
   const extLock = state.extensionLock || {
     enabled: false,
     extensionId: "",
+    installSource: "chrome_web_store",
+    updateUrl: "",
+    blockBypassModes: true,
     cooldownMinutes: 15,
     unlockReadyAtMs: 0,
+    policyVerified: false,
+    policyBrowsers: [],
     policyStatus: "Not locked",
+    bundledExtensionAvailable: false,
+    bundledExtensionId: "",
+    configuredCwsId: "",
   };
-  if (extLock.extensionId && document.activeElement !== extIdInput) {
-    extIdInput.value = extLock.extensionId;
+
+  if (document.activeElement !== extSourceSelect) {
+    if (extLock.enabled) {
+      extSourceSelect.value = extLock.installSource || "chrome_web_store";
+    } else if (!extSourceSelect.dataset.userChanged) {
+      extSourceSelect.value = extLock.configuredCwsId
+        ? "chrome_web_store"
+        : extLock.bundledExtensionAvailable
+          ? "bundled_crx"
+          : "chrome_web_store";
+    }
+  }
+
+  const selectedSource = extSourceSelect.value;
+  extIdRow.classList.toggle("hidden", selectedSource === "bundled_crx" && !extLock.enabled);
+  extUpdateUrlRow.classList.toggle("hidden", selectedSource !== "custom_url");
+
+  if (document.activeElement !== extIdInput) {
+    if (extLock.extensionId) {
+      extIdInput.value = extLock.extensionId;
+    } else if (selectedSource === "chrome_web_store" && extLock.configuredCwsId) {
+      extIdInput.value = extLock.configuredCwsId;
+    }
+  }
+  if (document.activeElement !== extUpdateUrlInput && extLock.updateUrl && selectedSource === "custom_url") {
+    extUpdateUrlInput.value = extLock.updateUrl;
   }
   if (document.activeElement !== extCooldownSelect) {
     extCooldownSelect.value = String(extLock.cooldownMinutes || 15);
   }
-  extPolicyStatus.textContent = extLock.policyStatus || "";
+  if (document.activeElement !== extBlockBypassToggle) {
+    extBlockBypassToggle.checked = extLock.blockBypassModes !== false;
+  }
+
+  const verifyBadge = extLock.enabled
+    ? extLock.policyVerified
+      ? `VERIFIED ACTIVE (${(extLock.policyBrowsers || []).join(", ") || "OS Policy"})`
+      : "NOT VERIFIED IN OS POLICY — Click Repair Policy"
+    : "";
+  extPolicyStatus.textContent = verifyBadge
+    ? `${verifyBadge} — ${extLock.policyStatus || ""}`
+    : extLock.policyStatus || "";
+
+  if (selectedSource === "bundled_crx") {
+    const idLabel = extLock.bundledExtensionId ? ` (Auto ID: ${extLock.bundledExtensionId})` : "";
+    extSourceHint.textContent =
+      platform.code === "WINDOWS"
+        ? `Signs & serves the bundled CRX3 package locally${idLabel}. Works on Edge/Brave/Chromium & managed/Enterprise Core Windows PCs. On standalone Windows Home Chrome, use a Chrome Web Store ID (even Unlisted) so Chrome never ignores off-store URLs.`
+        : `Signs & serves the bundled CRX3 package locally${idLabel} for Organization Administrator force-install.`;
+  } else if (selectedSource === "chrome_web_store") {
+    extSourceHint.textContent =
+      "Forces Chrome, Edge & Brave to install directly from Chrome Web Store as Organization Administrator (works on every Windows, macOS & Linux PC).";
+  } else {
+    extSourceHint.textContent =
+      "Points Enterprise Policy to your hosted CRX3 updates.xml manifest URL (e.g. GitHub Releases).";
+  }
 
   const now = Date.now();
   const isWaiting = extLock.enabled && extLock.unlockReadyAtMs > now;
   const isReadyToApprove = extLock.enabled && extLock.unlockReadyAtMs > 0 && extLock.unlockReadyAtMs <= now;
 
   if (!extLock.enabled) {
-    extLockStatus.textContent = "Unlocked — enter your Chrome Extension ID and click Lock Extension to prevent removal.";
+    extLockStatus.textContent =
+      "Unlocked — click Install & Lock as Org Admin to force-install and lock the extension (requires Admin/UAC approval).";
     lockExtBtn.classList.remove("hidden");
     requestExtUnlockBtn.classList.add("hidden");
     approveExtUninstallBtn.classList.add("hidden");
     cancelExtUnlockBtn.classList.add("hidden");
+    repairExtPolicyBtn.classList.add("hidden");
+    verifyExtPolicyBtn.classList.add("hidden");
+    extSourceSelect.disabled = false;
     extIdInput.disabled = false;
+    extUpdateUrlInput.disabled = false;
+    extBlockBypassToggle.disabled = false;
   } else if (isReadyToApprove) {
-    extLockStatus.textContent = "Approval timer finished! Click Approve Uninstall to release the Chrome extension lock.";
+    extLockStatus.textContent =
+      "Approval timer finished! Click Approve Uninstall to remove the Organization Administrator policy and release the extension.";
     lockExtBtn.classList.add("hidden");
     requestExtUnlockBtn.classList.add("hidden");
     approveExtUninstallBtn.classList.remove("hidden");
     cancelExtUnlockBtn.classList.remove("hidden");
+    repairExtPolicyBtn.classList.add("hidden");
+    verifyExtPolicyBtn.classList.remove("hidden");
+    extSourceSelect.disabled = true;
     extIdInput.disabled = true;
+    extUpdateUrlInput.disabled = true;
+    extBlockBypassToggle.disabled = true;
   } else if (isWaiting) {
     const minsLeft = Math.max(1, Math.ceil((extLock.unlockReadyAtMs - now) / 60000));
-    extLockStatus.textContent = `Extension locked — approval timer running (~${minsLeft} min remaining).`;
+    extLockStatus.textContent = `Organization Admin Lock active — approval timer running (~${minsLeft} min remaining).`;
     lockExtBtn.classList.add("hidden");
     requestExtUnlockBtn.classList.add("hidden");
     approveExtUninstallBtn.classList.add("hidden");
     cancelExtUnlockBtn.classList.remove("hidden");
+    repairExtPolicyBtn.classList.remove("hidden");
+    verifyExtPolicyBtn.classList.remove("hidden");
+    extSourceSelect.disabled = true;
     extIdInput.disabled = true;
+    extUpdateUrlInput.disabled = true;
+    extBlockBypassToggle.disabled = true;
   } else {
-    extLockStatus.textContent = `Locked (${extLock.cooldownMinutes}m timer) — cannot be uninstalled until timer finishes and you approve.`;
+    extLockStatus.textContent = `Locked by Organization Administrator (${extLock.cooldownMinutes}m timer) — uninstall, disable, Developer Mode & extension DevTools are blocked until approved here.`;
     lockExtBtn.classList.add("hidden");
     requestExtUnlockBtn.classList.remove("hidden");
     approveExtUninstallBtn.classList.add("hidden");
     cancelExtUnlockBtn.classList.add("hidden");
+    repairExtPolicyBtn.classList.remove("hidden");
+    verifyExtPolicyBtn.classList.remove("hidden");
+    extSourceSelect.disabled = true;
     extIdInput.disabled = true;
+    extUpdateUrlInput.disabled = true;
+    extBlockBypassToggle.disabled = true;
   }
 }
 
@@ -459,19 +546,61 @@ domainInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") handleAddDomain();
 });
 
+extSourceSelect.addEventListener("change", () => {
+  extSourceSelect.dataset.userChanged = "1";
+  if (latestState) renderState(latestState);
+});
+
 lockExtBtn.onclick = async () => {
   showError(extLockError, "");
   lockExtBtn.disabled = true;
+  lockExtBtn.textContent = "Applying Org Policy...";
   try {
     const res = await window.amarGuardApi.lockExtension(
       extIdInput.value.trim(),
-      Number(extCooldownSelect.value)
+      Number(extCooldownSelect.value),
+      {
+        installSource: extSourceSelect.value,
+        customUpdateUrl: extUpdateUrlInput.value.trim(),
+        blockBypassModes: extBlockBypassToggle.checked,
+      }
     );
     unwrapResponse(res, extLockError);
   } catch (err) {
     showError(extLockError, err);
   } finally {
     lockExtBtn.disabled = false;
+    lockExtBtn.textContent = "Install & Lock as Org Admin";
+  }
+};
+
+repairExtPolicyBtn.onclick = async () => {
+  showError(extLockError, "");
+  repairExtPolicyBtn.disabled = true;
+  repairExtPolicyBtn.textContent = "Repairing...";
+  try {
+    const res = await window.amarGuardApi.repairExtensionPolicy();
+    unwrapResponse(res, extLockError);
+  } catch (err) {
+    showError(extLockError, err);
+  } finally {
+    repairExtPolicyBtn.disabled = false;
+    repairExtPolicyBtn.textContent = "Repair Policy";
+  }
+};
+
+verifyExtPolicyBtn.onclick = async () => {
+  showError(extLockError, "");
+  verifyExtPolicyBtn.disabled = true;
+  verifyExtPolicyBtn.textContent = "Checking...";
+  try {
+    const res = await window.amarGuardApi.verifyExtensionPolicy();
+    unwrapResponse(res, extLockError);
+  } catch (err) {
+    showError(extLockError, err);
+  } finally {
+    verifyExtPolicyBtn.disabled = false;
+    verifyExtPolicyBtn.textContent = "Verify Policy";
   }
 };
 
@@ -504,6 +633,7 @@ cancelExtUnlockBtn.onclick = async () => {
 approveExtUninstallBtn.onclick = async () => {
   showError(extLockError, "");
   approveExtUninstallBtn.disabled = true;
+  approveExtUninstallBtn.textContent = "Removing Policy...";
   try {
     const res = await window.amarGuardApi.approveExtensionUninstall();
     unwrapResponse(res, extLockError);
@@ -511,6 +641,7 @@ approveExtUninstallBtn.onclick = async () => {
     showError(extLockError, err);
   } finally {
     approveExtUninstallBtn.disabled = false;
+    approveExtUninstallBtn.textContent = "Approve Uninstall";
   }
 };
 

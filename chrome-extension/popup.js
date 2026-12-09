@@ -99,46 +99,73 @@ async function render() {
     unlockReadyAtMs: 0,
     approvedUntilMs: 0,
   };
+  const adminRes = await sendMessage({ type: "GET_ADMIN_LOCK_STATUS" });
+  const adminStatus = adminRes?.ok ? adminRes.data : null;
+  const lockedByOrg = Boolean(adminStatus?.lockedByOrganization);
+
   const now = Date.now();
   uninstallTimerSelect.value = String(prot.cooldownMinutes || 15);
-  extIdRow.textContent = `Extension ID (for Desktop OS Policy Lock): ${chrome.runtime.id}`;
+  extIdRow.textContent = `Extension ID: ${chrome.runtime.id}${
+    adminStatus?.isAdminManaged ? " • Installed by Organization Admin" : ""
+  }`;
 
-  const isApproved = !prot.enabled || prot.approvedUntilMs > now;
-  const isWaiting = prot.enabled && prot.unlockReadyAtMs > now;
-  const isReadyToApprove = prot.enabled && prot.unlockReadyAtMs > 0 && prot.unlockReadyAtMs <= now && !isApproved;
-
-  if (isApproved) {
-    const minsLeft = Math.max(1, Math.ceil((prot.approvedUntilMs - now) / 60000));
-    uninstallStatusText.textContent = prot.enabled
-      ? `Uninstall approved (${minsLeft}m window open). You can now open chrome://extensions.`
-      : "Uninstall protection is unlocked.";
+  if (lockedByOrg) {
+    const desktopReadyMs = Number(adminStatus?.desktopAuthority?.unlockReadyAtMs || 0);
+    if (desktopReadyMs > now) {
+      const minsLeft = Math.max(1, Math.ceil((desktopReadyMs - now) / 60000));
+      uninstallStatusText.textContent = `Managed by Organization Administrator — Desktop unlock timer running (~${minsLeft} min left). Only AmarGuard Desktop can approve uninstall.`;
+    } else if (desktopReadyMs > 0 && desktopReadyMs <= now) {
+      uninstallStatusText.textContent =
+        "Managed by Organization Administrator — Timer finished. Open AmarGuard Desktop and click Approve Uninstall to release the policy.";
+    } else {
+      uninstallStatusText.textContent =
+        "Managed by Organization Administrator — Removal, disabling, and modification are locked by OS policy. Open AmarGuard Desktop to request uninstall.";
+    }
+    uninstallTimerSelect.disabled = true;
     requestUninstallBtn.classList.add("hidden");
-    uninstallActionRow.classList.remove("hidden");
-    approveUninstallBtn.classList.add("hidden");
-    cancelUninstallBtn.classList.add("hidden");
-    relockUninstallBtn.classList.remove("hidden");
-  } else if (isReadyToApprove) {
-    uninstallStatusText.textContent = "Timer complete! Click Approve Uninstall to unlock chrome://extensions for 10 minutes.";
-    requestUninstallBtn.classList.add("hidden");
-    uninstallActionRow.classList.remove("hidden");
-    approveUninstallBtn.classList.remove("hidden");
-    cancelUninstallBtn.classList.remove("hidden");
-    relockUninstallBtn.classList.add("hidden");
-  } else if (isWaiting) {
-    const minsLeft = Math.max(1, Math.ceil((prot.unlockReadyAtMs - now) / 60000));
-    uninstallStatusText.textContent = `Uninstall locked — approval timer running (~${minsLeft} min remaining).`;
-    requestUninstallBtn.classList.add("hidden");
-    uninstallActionRow.classList.remove("hidden");
-    approveUninstallBtn.classList.add("hidden");
-    cancelUninstallBtn.classList.remove("hidden");
-    relockUninstallBtn.classList.add("hidden");
-  } else {
-    uninstallStatusText.textContent = `Locked (${prot.cooldownMinutes}m timer). chrome://extensions is blocked until timer completes and uninstall is approved.`;
-    requestUninstallBtn.classList.remove("hidden");
     uninstallActionRow.classList.add("hidden");
     approveUninstallBtn.classList.add("hidden");
     cancelUninstallBtn.classList.add("hidden");
     relockUninstallBtn.classList.add("hidden");
+  } else {
+    uninstallTimerSelect.disabled = false;
+    const isApproved = !prot.enabled || prot.approvedUntilMs > now;
+    const isWaiting = prot.enabled && prot.unlockReadyAtMs > now;
+    const isReadyToApprove = prot.enabled && prot.unlockReadyAtMs > 0 && prot.unlockReadyAtMs <= now && !isApproved;
+
+    if (isApproved) {
+      const minsLeft = Math.max(1, Math.ceil((prot.approvedUntilMs - now) / 60000));
+      uninstallStatusText.textContent = prot.enabled
+        ? `Uninstall approved (${minsLeft}m window open). You can now open chrome://extensions.`
+        : "Uninstall protection is unlocked.";
+      requestUninstallBtn.classList.add("hidden");
+      uninstallActionRow.classList.remove("hidden");
+      approveUninstallBtn.classList.add("hidden");
+      cancelUninstallBtn.classList.add("hidden");
+      relockUninstallBtn.classList.remove("hidden");
+    } else if (isReadyToApprove) {
+      uninstallStatusText.textContent = "Timer complete! Click Approve Uninstall to unlock chrome://extensions for 10 minutes.";
+      requestUninstallBtn.classList.add("hidden");
+      uninstallActionRow.classList.remove("hidden");
+      approveUninstallBtn.classList.remove("hidden");
+      cancelUninstallBtn.classList.remove("hidden");
+      relockUninstallBtn.classList.add("hidden");
+    } else if (isWaiting) {
+      const minsLeft = Math.max(1, Math.ceil((prot.unlockReadyAtMs - now) / 60000));
+      uninstallStatusText.textContent = `Uninstall locked — approval timer running (~${minsLeft} min remaining).`;
+      requestUninstallBtn.classList.add("hidden");
+      uninstallActionRow.classList.remove("hidden");
+      approveUninstallBtn.classList.add("hidden");
+      cancelUninstallBtn.classList.remove("hidden");
+      relockUninstallBtn.classList.add("hidden");
+    } else {
+      uninstallStatusText.textContent = `Locked (${prot.cooldownMinutes}m timer). chrome://extensions is blocked until timer completes and uninstall is approved.`;
+      requestUninstallBtn.classList.remove("hidden");
+      uninstallActionRow.classList.add("hidden");
+      approveUninstallBtn.classList.add("hidden");
+      cancelUninstallBtn.classList.add("hidden");
+      relockUninstallBtn.classList.add("hidden");
+    }
   }
 
   rulesList.innerHTML = "";

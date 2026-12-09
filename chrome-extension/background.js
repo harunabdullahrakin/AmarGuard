@@ -14,6 +14,8 @@ import {
 const SYNC_ALARM_NAME = "amarguard_cloud_sync";
 const SAFE_ASCII_URL_FILTER = /^[\x21-\x7E]{1,200}$/;
 const UNINSTALL_PROTECTION_KEY = "uninstallProtection";
+const DESKTOP_POLICY_CACHE_KEY = "desktopPolicyAuthority";
+const DESKTOP_POLICY_STATUS_URL = "http://127.0.0.1:48156/policy/status";
 const DEFAULT_UNINSTALL_PROTECTION = {
   enabled: true,
   cooldownMinutes: 15,
@@ -635,7 +637,80 @@ async function saveUninstallProtection(next) {
   return next;
 }
 
-function isUninstallCurrentlyApproved(prot, now = Date.now()) {
+async function getManagementSelfInfo() {
+  try {
+    if (!chrome.management?.getSelf) {
+      return { installType: "unknown", mayDisable: true, isAdminManaged: false };
+    }
+    const info = await chrome.management.getSelf();
+    const installType = String(info?.installType || "normal");
+    const mayDisable = info?.mayDisable !== false;
+    return {
+      installType,
+      mayDisable,
+      isAdminManaged: installType === "admin" || !mayDisable,
+    };
+  } catch {
+    return { installType: "unknown", mayDisable: true, isAdminManaged: false };
+  }
+}
+
+async function queryDesktopPolicyAuthority() {
+  const cached = (await chrome.storage.local.get([DESKTOP_POLICY_CACHE_KEY]))[DESKTOP_POLICY_CACHE_KEY] || null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 900);
+  try {
+    const res = await fetch(DESKTOP_POLICY_STATUS_URL, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!res.ok) return cached;
+    const data = await res.json();
+    if (data?.app !== "AmarGuardDesktop") return cached;
+    const normalized = {
+      reachable: true,
+      managedLockEnabled: Boolean(data.managedLockEnabled),
+      uninstallAllowed: Boolean(data.uninstallAllowed),
+      extensionId: String(data.extensionId || ""),
+      unlockReadyAtMs: Number(data.unlockReadyAtMs || 0),
+      cooldownMinutes: Number(data.cooldownMinutes || 15),
+      policyVerified: Boolean(data.policyVerified),
+      checkedAtMs: Date.now(),
+    };
+    await chrome.storage.local.set({ [DESKTOP_POLICY_CACHE_KEY]: normalized });
+    return normalized;
+  } catch {
+    // Desktop app may be closed; retain last known lock authority so closing Desktop never bypasses the lock
+    return cached ? { ...cached, reachable: false } : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getAdminLockStatus() {
+  const [mgmt, desktopAuthority] = await Promise.all([
+    getManagementSelfInfo(),
+    queryDesktopPolicyAuthority(),
+  ]);
+  const desktopLocked = Boolean(desktopAuthority?.managedLockEnabled);
+  const lockedByOrganization = mgmt.isAdminManaged || desktopLocked;
+  return {
+    extensionId: chrome.runtime.id,
+    installType: mgmt.installType,
+    mayDisable: mgmt.mayDisable,
+    isAdminManaged: mgmt.isAdminManaged,
+    desktopLocked,
+    lockedByOrganization,
+    uninstallAllowedByDesktop: Boolean(desktopAuthority?.uninstallAllowed) && !mgmt.isAdminManaged,
+    desktopAuthority,
+  };
+}
+
+function isUninstallCurrentlyApproved(prot, adminStatus, now = Date.now()) {
+  if (adminStatus?.lockedByOrganization) {
+    // Organization Admin / Desktop Lock: extension can NEVER self-approve uninstall
+    return false;
+  }
   if (!prot.enabled) return true;
   return prot.approvedUntilMs > now;
 }
@@ -647,21 +722,41 @@ function isExtensionManagementUrl(url) {
 
 async function guardExtensionManagementTab(tabId, url) {
   if (tabId == null || !isExtensionManagementUrl(url)) return;
-  const prot = await getUninstallProtection();
-  if (isUninstallCurrentlyApproved(prot)) return;
+  const [prot, adminStatus] = await Promise.all([
+    getUninstallProtection(),
+    getAdminLockStatus(),
+  ]);
+  if (isUninstallCurrentlyApproved(prot, adminStatus)) return;
 
   const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
-  blockedUrl.searchParams.set("reason", "Extension Uninstall Protection Active");
-  if (prot.unlockReadyAtMs > Date.now()) {
-    blockedUrl.searchParams.set("unlockReadyAtMs", String(prot.unlockReadyAtMs));
+  blockedUrl.searchParams.set(
+    "reason",
+    adminStatus.lockedByOrganization
+      ? "Managed by AmarGuard Organization Administrator — Uninstall requires AmarGuard Desktop approval"
+      : "Extension Uninstall Protection Active"
+  );
+  const activeReadyMs = adminStatus.lockedByOrganization
+    ? Number(adminStatus.desktopAuthority?.unlockReadyAtMs || 0)
+    : prot.unlockReadyAtMs;
+  if (activeReadyMs > Date.now()) {
+    blockedUrl.searchParams.set("unlockReadyAtMs", String(activeReadyMs));
   }
   chrome.tabs.update(tabId, { url: blockedUrl.toString() }).catch(() => {});
 }
 
 async function handleUninstallProtectionAction(message) {
-  const prot = await getUninstallProtection();
+  const [prot, adminStatus] = await Promise.all([
+    getUninstallProtection(),
+    getAdminLockStatus(),
+  ]);
   const now = Date.now();
   const action = String(message?.action || "");
+
+  if (adminStatus.lockedByOrganization && action !== "ENABLE_LOCK") {
+    throw new Error(
+      "Managed by AmarGuard Organization Administrator. Open the AmarGuard Desktop app to request and approve an uninstall timer."
+    );
+  }
 
   if (action === "ENABLE_LOCK") {
     const mins = [15, 60, 360, 1440].includes(Number(message?.cooldownMinutes))
@@ -680,8 +775,7 @@ async function handleUninstallProtectionAction(message) {
     const mins = [15, 60, 360, 1440].includes(Number(message?.cooldownMinutes))
       ? Number(message.cooldownMinutes)
       : 15;
-    // Prevent shortening an already-active lock without completing the approval timer
-    if (prot.enabled && !isUninstallCurrentlyApproved(prot, now) && mins < prot.cooldownMinutes) {
+    if (prot.enabled && !isUninstallCurrentlyApproved(prot, adminStatus, now) && mins < prot.cooldownMinutes) {
       throw new Error("Cannot shorten the uninstall timer while protection is locked. Request uninstall first.");
     }
     return saveUninstallProtection({ ...prot, cooldownMinutes: mins });
@@ -689,7 +783,7 @@ async function handleUninstallProtectionAction(message) {
 
   if (action === "REQUEST_UNLOCK") {
     if (!prot.enabled) return prot;
-    if (prot.unlockReadyAtMs > now) return prot; // Already counting down
+    if (prot.unlockReadyAtMs > now) return prot;
     const durationMs = prot.cooldownMinutes * 60 * 1000;
     return saveUninstallProtection({
       ...prot,
@@ -716,7 +810,6 @@ async function handleUninstallProtectionAction(message) {
         : prot.cooldownMinutes;
       throw new Error(`Uninstall cannot be approved yet. Wait ${minsLeft} min for the timer to complete.`);
     }
-    // Grant a 10-minute approved uninstall window once the cooldown timer has completed
     return saveUninstallProtection({
       ...prot,
       unlockRequestedAtMs: 0,
@@ -746,16 +839,19 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.clear("selfguard_cloud_sync").catch(() => {});
   chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 0.5 });
   getUninstallProtection().then((prot) => saveUninstallProtection(prot)).catch(() => {});
+  queryDesktopPolicyAuthority().catch(() => {});
   syncFromCloud().catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 0.5 });
+  queryDesktopPolicyAuthority().catch(() => {});
   syncFromCloud().catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SYNC_ALARM_NAME) {
+    queryDesktopPolicyAuthority().catch(() => {});
     syncFromCloud().catch(() => {});
   }
 });
@@ -787,6 +883,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       case "UNINSTALL_PROTECTION":
         sendResponse({ ok: true, data: await handleUninstallProtectionAction(message) });
+        break;
+      case "GET_ADMIN_LOCK_STATUS":
+        sendResponse({ ok: true, data: await getAdminLockStatus() });
         break;
       default:
         sendResponse({ ok: false, error: "Unknown message type" });

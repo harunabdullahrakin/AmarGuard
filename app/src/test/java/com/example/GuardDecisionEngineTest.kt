@@ -31,7 +31,7 @@ class GuardDecisionEngineTest {
         )
         val decision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.instagram.android",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = emptyList(),
             visibleViewIds = emptyList(),
             settings = GuardSettingsState(),
@@ -64,7 +64,7 @@ class GuardDecisionEngineTest {
 
         val ytDecision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.google.android.youtube",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("Shorts", "Remix"),
             visibleViewIds = listOf("com.google.android.youtube:id/reel_watch_fragment_root"),
             settings = settings,
@@ -77,7 +77,7 @@ class GuardDecisionEngineTest {
 
         val fbDecision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.facebook.katana",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("Reels"),
             visibleViewIds = listOf("com.facebook.katana:id/reels_viewer_container"),
             settings = settings,
@@ -101,7 +101,7 @@ class GuardDecisionEngineTest {
 
         val settingsDecision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.android.settings",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("SelfGuard", "Deactivate this device admin app"),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -113,7 +113,7 @@ class GuardDecisionEngineTest {
 
         val powerDecision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.android.systemui",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("Power off", "Restart", "Emergency"),
             visibleViewIds = listOf("android:id/global_actions"),
             settings = settings,
@@ -143,7 +143,7 @@ class GuardDecisionEngineTest {
         val settings = GuardSettingsState(lockdownUntilMs = now + 300_000L)
         val decision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.android.chrome",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = emptyList(),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -187,7 +187,7 @@ class GuardDecisionEngineTest {
         val settings = GuardSettingsState(antiSettingsView = true)
         val decision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.android.settings",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("SelfGuard", "App battery usage", "Restricted"),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -211,7 +211,7 @@ class GuardDecisionEngineTest {
 
         val blocked = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.instagram.android",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = emptyList(),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -223,7 +223,7 @@ class GuardDecisionEngineTest {
 
         val allowedUserApp = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.spotify.music",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = emptyList(),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -235,7 +235,7 @@ class GuardDecisionEngineTest {
 
         val settingsLocked = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.android.settings",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = emptyList(),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -269,7 +269,7 @@ class GuardDecisionEngineTest {
 
         val uninstallDecision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.samsung.android.packageinstaller",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("SelfGuard", "Do you want to uninstall this app?"),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -281,7 +281,7 @@ class GuardDecisionEngineTest {
 
         val powerDecision = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.samsung.android.globalactions",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("Power off", "Restart"),
             visibleViewIds = emptyList(),
             settings = settings,
@@ -293,7 +293,7 @@ class GuardDecisionEngineTest {
 
         val batteryGrantAllowed = GuardDecisionEngine.evaluateWindowState(
             foregroundPackage = "com.android.settings",
-            selfPackageName = "com.aistudio.selfguard.kestrel",
+            selfPackageName = "com.amarguard.rakinisawsome",
             visibleTexts = listOf("Let SelfGuard always run in background?"),
             visibleViewIds = emptyList(),
             settings = settings,

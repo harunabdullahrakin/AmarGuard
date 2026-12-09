@@ -93,8 +93,8 @@ jobs:
           fi
           ACTIVE_SHA1="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F'SHA1: ' '/SHA1:/{print $2; exit}')"
           echo "Active Android APK signing SHA-1: ${ACTIVE_SHA1}"
-          if [ "$ACTIVE_SHA1" != "1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C" ]; then
-            echo "::warning::APK SHA-1 (${ACTIVE_SHA1}) does not match the registered Firebase SHA-1 (1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C). Add DEBUG_KEYSTORE_BASE64 to GitHub Secrets or register this SHA-1 in Firebase Console."
+          if [ "$ACTIVE_SHA1" != "07:AC:AC:51:A1:2B:9C:CD:C9:19:1D:26:88:66:86:35:27:6E:0A:A9" ] && [ "$ACTIVE_SHA1" != "1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C" ]; then
+            echo "::warning::APK SHA-1 (${ACTIVE_SHA1}) does not match the registered Firebase SHA-1s (07:AC:AC:51:A1:2B:9C:CD:C9:19:1D:26:88:66:86:35:27:6E:0A:A9 or 1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C). Add DEBUG_KEYSTORE_BASE64 to GitHub Secrets."
           fi
 
       - name: Run unit tests and assemble APK
@@ -173,17 +173,36 @@ jobs:
           node --check chrome-extension/content.js
           node --check chrome-extension/popup.js
 
-      - name: Package AmarGuard-Chrome-Extension.zip
+      - name: Package AmarGuard-Chrome-Extension.zip and Enterprise CRX3
+        env:
+          CHROME_EXTENSION_PRIVATE_KEY_BASE64: ${{ secrets.CHROME_EXTENSION_PRIVATE_KEY_BASE64 }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           mkdir -p release-assets
           (cd chrome-extension && zip -r ../release-assets/AmarGuard-Chrome-Extension.zip . -x "README.md" "*.DS_Store")
-          ls -lh release-assets/AmarGuard-Chrome-Extension.zip
+          node -e '
+            const fs = require("fs");
+            const { getOrCreateSigningKeyPem, packExtensionToCrx3, buildUpdateManifestXml } = require("./desktop-app/crx3-packager");
+            const b64 = String(process.env.CHROME_EXTENSION_PRIVATE_KEY_BASE64 || "").trim();
+            const keyPem = b64 ? Buffer.from(b64, "base64").toString("utf8") : getOrCreateSigningKeyPem(null);
+            const packed = packExtensionToCrx3("chrome-extension", keyPem);
+            fs.writeFileSync("release-assets/AmarGuard-Chrome-Extension.crx", packed.crxBuffer);
+            const repo = process.env.GITHUB_REPOSITORY || "harunabdullahrakin/AmarGuard";
+            const crxUrl = `https://github.com/${repo}/releases/latest/download/AmarGuard-Chrome-Extension.crx`;
+            const xml = buildUpdateManifestXml(packed.extensionId, crxUrl, packed.version);
+            fs.writeFileSync("release-assets/amarguard-chrome-updates.xml", xml, "utf8");
+            console.log(`Packaged Enterprise CRX3 (ID: ${packed.extensionId}, v${packed.version})`);
+          '
+          ls -lh release-assets/
 
       - name: Upload Chrome Extension artifact
         uses: actions/upload-artifact@v4
         with:
           name: amarguard-chrome-extension
-          path: release-assets/AmarGuard-Chrome-Extension.zip
+          path: |
+            release-assets/AmarGuard-Chrome-Extension.zip
+            release-assets/AmarGuard-Chrome-Extension.crx
+            release-assets/amarguard-chrome-updates.xml
 
   build-desktop:
     name: Build Desktop (${{ matrix.platform }})
@@ -225,6 +244,7 @@ jobs:
           AMARGUARD_FIRESTORE_DATABASE_ID: ${{ secrets.AMARGUARD_FIRESTORE_DATABASE_ID }}
           AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
           AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
         run: |
           node -e '
             const fs = require("fs");
@@ -234,6 +254,7 @@ jobs:
             if (process.env.AMARGUARD_FIRESTORE_DATABASE_ID && process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim()) cfg.databaseId = process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim();
             if (process.env.AMARGUARD_FIREBASE_WEB_API_KEY && process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim()) cfg.apiKey = process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim();
             if (process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID && process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim()) cfg.oauthClientId = process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim();
+            if (process.env.CWS_EXTENSION_ID && process.env.CWS_EXTENSION_ID.trim()) cfg.chromeExtensionId = process.env.CWS_EXTENSION_ID.trim().toLowerCase();
             fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
           '
 
@@ -243,6 +264,8 @@ jobs:
           node -e "JSON.parse(require('fs').readFileSync('config.json','utf8'))"
           node --check main.js
           node --check preload.js
+          node --check crx3-packager.js
+          node --check extension-policy.js
           node --check renderer/app.js
 
       - name: Build ${{ matrix.platform }} package
@@ -283,6 +306,7 @@ jobs:
           AMARGUARD_FIRESTORE_DATABASE_ID: ${{ secrets.AMARGUARD_FIRESTORE_DATABASE_ID }}
           AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
           AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
         run: |
           node -e '
             const fs = require("fs");
@@ -292,6 +316,7 @@ jobs:
             if (process.env.AMARGUARD_FIRESTORE_DATABASE_ID && process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim()) cfg.databaseId = process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim();
             if (process.env.AMARGUARD_FIREBASE_WEB_API_KEY && process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim()) cfg.apiKey = process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim();
             if (process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID && process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim()) cfg.oauthClientId = process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim();
+            if (process.env.CWS_EXTENSION_ID && process.env.CWS_EXTENSION_ID.trim()) cfg.chromeExtensionId = process.env.CWS_EXTENSION_ID.trim().toLowerCase();
             fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
           '
 
@@ -301,6 +326,8 @@ jobs:
           node -e "JSON.parse(require('fs').readFileSync('config.json','utf8'))"
           node --check main.js
           node --check preload.js
+          node --check crx3-packager.js
+          node --check extension-policy.js
           node --check renderer/app.js
 
       - name: Build macOS package

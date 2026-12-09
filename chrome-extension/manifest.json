@@ -12,7 +12,8 @@
     "storage",
     "tabs",
     "alarms",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "management"
   ],
   "host_permissions": [
     "<all_urls>"

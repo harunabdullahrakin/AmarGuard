@@ -15,8 +15,10 @@ contextBridge.exposeInMainWorld("amarGuardApi", {
   deleteWebRule: (docId) => ipcRenderer.invoke("amarguard:deleteWebRule", docId),
   lockDesktopApp: (proc, label) => ipcRenderer.invoke("amarguard:lockDesktopApp", proc, label),
   unlockDesktopApp: (docId) => ipcRenderer.invoke("amarguard:unlockDesktopApp", docId),
-  lockExtension: (extId, cooldownMinutes) =>
-    ipcRenderer.invoke("amarguard:lockExtension", extId, cooldownMinutes),
+  lockExtension: (extId, cooldownMinutes, options) =>
+    ipcRenderer.invoke("amarguard:lockExtension", extId, cooldownMinutes, options),
+  repairExtensionPolicy: () => ipcRenderer.invoke("amarguard:repairExtensionPolicy"),
+  verifyExtensionPolicy: () => ipcRenderer.invoke("amarguard:verifyExtensionPolicy"),
   requestExtensionUnlock: () => ipcRenderer.invoke("amarguard:requestExtensionUnlock"),
   cancelExtensionUnlock: () => ipcRenderer.invoke("amarguard:cancelExtensionUnlock"),
   approveExtensionUninstall: () => ipcRenderer.invoke("amarguard:approveExtensionUninstall"),
