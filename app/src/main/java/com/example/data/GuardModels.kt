@@ -21,7 +21,8 @@ enum class GuardEventType {
     URGE_SHIELD_ACTIVATED,
     VISUAL_CONTENT_DETECTED,
     CALM_MODE_STARTED,
-    CALM_MODE_BLOCKED
+    CALM_MODE_BLOCKED,
+    PARENT_EMERGENCY_UNLOCK
 }
 
 enum class AppThemeColor(val label: String, val accentHex: Long) {
@@ -188,6 +189,9 @@ data class GuardSettingsState(
     val scheduleEnabled: Boolean = false,
     val scheduleStartMinutes: Int = 9 * 60,
     val scheduleEndMinutes: Int = 17 * 60,
+    val scheduleDaysMask: Int = 127,
+    val scheduleTimeZoneId: String = "",
+    val scheduleBlockOnlyDuringWindow: Boolean = true,
     val challengeLockEnabled: Boolean = true,
     val settingChangeCooldownEnabled: Boolean = false,
     val settingChangeCooldownMinutes: Int = 15,
@@ -195,6 +199,14 @@ data class GuardSettingsState(
     val visualShieldMode: VisualShieldActionMode = VisualShieldActionMode.BLUR_AND_BLOCK,
     val visualSensitivity: VisualSensitivity = VisualSensitivity.BALANCED,
     val visualScanIntervalMs: Long = 1000L,
+    val blockSemiNudeContent: Boolean = true,
+    val blockNudeContent: Boolean = true,
+    val parentEmergencyEmail: String = "",
+    val parentEmergencyEmailLocked: Boolean = false,
+    val emergencyUnlockCodeHash: String = "",
+    val emergencyUnlockSalt: String = "",
+    val emergencyUnlockExpiresAtMs: Long = 0L,
+    val emergencyUnlockAttempts: Int = 0,
     val streakStartMs: Long = 0L,
     val bestStreakDays: Int = 0,
     val lastCheckInDayKey: Int = 0,
@@ -215,6 +227,14 @@ data class GuardSettingsState(
 ) {
     val hasAppLock: Boolean
         get() = appLockType != AppLockType.NONE && appLockHash.isNotBlank()
+
+    val hasParentEmergencyEmail: Boolean
+        get() = ParentEmergencyEmailSender.isValidEmail(parentEmergencyEmail)
+
+    fun hasPendingEmergencyCode(nowMs: Long = System.currentTimeMillis()): Boolean =
+        emergencyUnlockCodeHash.isNotBlank() &&
+            emergencyUnlockSalt.isNotBlank() &&
+            emergencyUnlockExpiresAtMs > nowMs
 }
 
 data class InstalledAppInfo(

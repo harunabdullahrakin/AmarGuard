@@ -58,7 +58,8 @@ class CloudSyncViewModel(
     private val account: CloudAccountInfo,
     private val currentDeviceId: String,
     private val currentDeviceName: String = resolveAndroidDeviceName(),
-    private val appVersion: String = "1.0"
+    private val appVersion: String = "1.0",
+    private val prefs: android.content.SharedPreferences? = null
 ) : ViewModel() {
 
     private val _syncStatus = MutableStateFlow(
@@ -140,26 +141,19 @@ class CloudSyncViewModel(
     private fun startBidirectionalSync() {
         stopSync()
 
-        // 1. Bootstrap & heartbeat for this Android device
+        // 1a. Independent immediate heartbeat + 30s presence loop (never blocked by bootstrap)
         syncJobs += viewModelScope.launch {
-            bootstrapInitialState()
+            sendDeviceHeartbeatNow()
             while (isActive) {
                 delay(HEARTBEAT_INTERVAL_MS)
-                try {
-                    val shieldOn = localRepository.snapshot.value.settings.shieldEnabled
-                    cloudRepository.upsertDeviceHeartbeat(
-                        userId = account.userId,
-                        deviceId = currentDeviceId,
-                        deviceName = currentDeviceName,
-                        appVersion = appVersion,
-                        shieldActive = shieldOn
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Device heartbeat skipped while offline: ${e.message}")
-                }
+                sendDeviceHeartbeatNow()
             }
+        }
+
+        // 1b. Bootstrap initial rules/profile & run one-time account maintenance
+        syncJobs += viewModelScope.launch {
+            bootstrapInitialState()
+            runRequestedAccountMaintenanceIfNeeded()
         }
 
         // 2. Inbound remote profile/settings -> local repository
@@ -255,11 +249,11 @@ class CloudSyncViewModel(
                 }
         }
 
-        // 6. Outbound local web rule changes -> Firestore
+        // 6. Outbound local web rule changes -> Firestore (fast 150ms sync so new rules push immediately)
         @Suppress("OPT_IN_USAGE")
         syncJobs += viewModelScope.launch {
             localRepository.webRulesFlow
-                .debounce(500L)
+                .debounce(150L)
                 .collect { localRules ->
                     if (!initialBootstrapCompleted) return@collect
                     if (System.currentTimeMillis() < suppressOutboundWebRulesUntilMs) return@collect
@@ -271,12 +265,56 @@ class CloudSyncViewModel(
         @Suppress("OPT_IN_USAGE")
         syncJobs += viewModelScope.launch {
             localRepository.lockedAppsFlow
-                .debounce(500L)
+                .debounce(200L)
                 .collect { localApps ->
                     if (!initialBootstrapCompleted) return@collect
                     if (System.currentTimeMillis() < suppressOutboundLockedAppsUntilMs) return@collect
                     syncLocalAndroidAppDelta(localApps)
                 }
+        }
+    }
+
+    fun onAppResumed() {
+        viewModelScope.launch {
+            sendDeviceHeartbeatNow()
+        }
+    }
+
+    private suspend fun sendDeviceHeartbeatNow() {
+        try {
+            val shieldOn = localRepository.snapshot.value.settings.shieldEnabled
+            cloudRepository.upsertDeviceHeartbeat(
+                userId = account.userId,
+                deviceId = currentDeviceId,
+                deviceName = currentDeviceName,
+                appVersion = appVersion,
+                shieldActive = shieldOn
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Device heartbeat skipped while offline: ${e.message}")
+        }
+    }
+
+    private suspend fun runRequestedAccountMaintenanceIfNeeded() {
+        val email = account.email?.trim().orEmpty()
+        if (!email.equals(WHATSAPP_CLEANUP_ACCOUNT_EMAIL, ignoreCase = true)) return
+        val prefKey = "whatsapp_cleanup_v1_${account.userId}"
+        if (prefs?.getBoolean(prefKey, false) == true) return
+
+        val removedLocal = runCatching { localRepository.removeWhatsAppBlocksIfPresent() }.getOrDefault(false)
+        val cloudResult = runCatching { cloudRepository.removeWhatsAppFromCloud(account.userId) }.getOrNull()
+        val removedCloud = cloudResult?.getOrDefault(0) ?: 0
+        if (cloudResult?.isSuccess == true) {
+            prefs?.edit()?.putBoolean(prefKey, true)?.apply()
+        }
+        if (removedLocal || removedCloud > 0) {
+            lastKnownWebRuleKeys = localRepository.getAllWebRulesOnce()
+                .associateBy { CloudDocIds.webRuleId(it.ruleType, it.pattern) }
+            lastKnownAndroidAppKeys = localRepository.getAllLockedAppsOnce()
+                .associateBy { it.packageName }
+            _syncMessages.tryEmit("Removed WhatsApp from your blocklist.")
         }
     }
 
@@ -556,7 +594,10 @@ class CloudSyncViewModel(
                 prev.category != rule.category ||
                 prev.lockedUntilMs != rule.lockedUntilMs
             ) {
-                cloudRepository.upsertWebRule(account.userId, rule)
+                val res = cloudRepository.upsertWebRule(account.userId, rule)
+                if (res.isSuccess) {
+                    localRepository.markLocalWebRuleSynced(rule.ruleType, rule.pattern)
+                }
             }
         }
         for ((docId, prevRule) in previousMap) {
@@ -580,7 +621,7 @@ class CloudSyncViewModel(
                 prev.blockInstalledReinstall != app.blockInstalledReinstall ||
                 prev.unlockCooldownMinutes != app.unlockCooldownMinutes
             ) {
-                cloudRepository.upsertLockedApp(
+                val res = cloudRepository.upsertLockedApp(
                     userId = account.userId,
                     platform = DevicePlatform.ANDROID,
                     appIdentifier = app.packageName,
@@ -592,6 +633,9 @@ class CloudSyncViewModel(
                     unlockCooldownMinutes = app.unlockCooldownMinutes,
                     createdAtMs = app.createdAtMs
                 )
+                if (res.isSuccess) {
+                    localRepository.markLocalAppSynced(app.packageName)
+                }
             }
         }
         for ((pkg, _) in previousMap) {
@@ -608,11 +652,27 @@ class CloudSyncViewModel(
         s.blockInstagramReels,
         s.blockTiktok,
         s.blockSnapchatSpotlight,
+        s.blockSemiNudeContent,
+        s.blockNudeContent,
+        s.visualShieldMode.name,
+        s.visualSensitivity.name,
+        s.parentEmergencyEmail,
+        s.parentEmergencyEmailLocked,
+        s.emergencyUnlockCodeHash,
+        s.emergencyUnlockSalt,
+        s.emergencyUnlockExpiresAtMs,
+        s.emergencyUnlockAttempts,
         s.strictModeActive,
         s.masterLockUntilMs,
         s.calmModeActive,
         s.calmModeUntilMs,
         s.calmPreventExit,
+        s.scheduleEnabled,
+        s.scheduleStartMinutes,
+        s.scheduleEndMinutes,
+        s.scheduleDaysMask,
+        s.scheduleTimeZoneId,
+        s.scheduleBlockOnlyDuringWindow,
         s.dnsFilterProfile.name,
         s.warningThreshold,
         s.lockdownDurationMinutes,
@@ -630,11 +690,27 @@ class CloudSyncViewModel(
         p.blockInstagramReels,
         p.blockTiktok,
         p.blockSnapchatSpotlight,
+        p.blockSemiNudeContent,
+        p.blockNudeContent,
+        p.resolvedVisualShieldMode().name,
+        p.resolvedVisualSensitivity().name,
+        p.parentEmergencyEmail.orEmpty(),
+        p.parentEmergencyEmailLocked,
+        p.emergencyUnlockCodeHash.orEmpty(),
+        p.emergencyUnlockSalt.orEmpty(),
+        p.emergencyUnlockExpiresAtMs ?: 0L,
+        p.emergencyUnlockAttempts ?: 0,
         p.strictModeActive,
         p.masterLockUntilMs,
         p.calmModeActive,
         p.calmModeUntilMs,
         p.calmPreventExit,
+        p.scheduleEnabled ?: false,
+        p.scheduleStartMinutes ?: (9 * 60),
+        p.scheduleEndMinutes ?: (17 * 60),
+        p.scheduleDaysMask ?: 127,
+        p.scheduleTimeZoneId.orEmpty(),
+        p.scheduleBlockOnlyDuringWindow ?: true,
         p.resolvedDnsProfile().name,
         p.warningThreshold,
         p.lockdownDurationMinutes,
@@ -656,8 +732,9 @@ class CloudSyncViewModel(
     companion object {
         private const val TAG = "CloudSyncVM"
         private const val STOP_TIMEOUT_MILLIS = 5000L
-        private const val HEARTBEAT_INTERVAL_MS = 120_000L
+        private const val HEARTBEAT_INTERVAL_MS = 30_000L
         private const val BOOTSTRAP_TIMEOUT_MS = 12_000L
+        private const val WHATSAPP_CLEANUP_ACCOUNT_EMAIL = "harunabdullahrakin@gmail.com"
 
         fun resolveAndroidDeviceName(): String {
             val manufacturer = Build.MANUFACTURER?.trim().orEmpty()

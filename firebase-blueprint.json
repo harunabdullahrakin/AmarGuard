@@ -47,6 +47,24 @@
           "type": "boolean",
           "description": "Block Snapchat Spotlight."
         },
+        "blockSemiNudeContent": {
+          "type": "boolean",
+          "description": "Block or blur semi-nude and suggestive visual content across devices."
+        },
+        "blockNudeContent": {
+          "type": "boolean",
+          "description": "Block explicit and nude visual/web content across devices."
+        },
+        "visualShieldMode": {
+          "type": "string",
+          "enum": ["BLUR_ONLY", "BLUR_AND_BLOCK", "BLOCK_ALL"],
+          "description": "Action mode when Visual Shield detects sensitive imagery."
+        },
+        "visualSensitivity": {
+          "type": "string",
+          "enum": ["LOW", "BALANCED", "STRICT"],
+          "description": "Detection sensitivity level for semi-nude and nude scanning."
+        },
         "strictModeActive": {
           "type": "boolean",
           "description": "Strict commitment lock status."
@@ -66,6 +84,30 @@
         "calmPreventExit": {
           "type": "boolean",
           "description": "Prevent early exit from Calm Mode."
+        },
+        "scheduleEnabled": {
+          "type": "boolean",
+          "description": "Whether exact time-based blocking schedule is enabled."
+        },
+        "scheduleStartMinutes": {
+          "type": "integer",
+          "description": "Schedule start time in minutes since midnight (0..1439) in scheduleTimeZoneId."
+        },
+        "scheduleEndMinutes": {
+          "type": "integer",
+          "description": "Schedule end time in minutes since midnight (0..1439) in scheduleTimeZoneId."
+        },
+        "scheduleDaysMask": {
+          "type": "integer",
+          "description": "Bitmask of active weekdays (1..127: Sun=1, Mon=2, Tue=4, Wed=8, Thu=16, Fri=32, Sat=64)."
+        },
+        "scheduleTimeZoneId": {
+          "type": "string",
+          "description": "IANA timezone ID (e.g. Asia/Dhaka, America/New_York) used to evaluate the exact schedule window."
+        },
+        "scheduleBlockOnlyDuringWindow": {
+          "type": "boolean",
+          "description": "When true and scheduleEnabled is true, routine blocking enforces only during the exact scheduled window."
         },
         "dnsFilterProfile": {
           "type": "string",
@@ -105,6 +147,31 @@
         "accountabilityPartnerContact": {
           "type": "string",
           "description": "Optional accountability partner contact info."
+        },
+        "parentEmergencyEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Parent or guardian email that receives one-time urgent lockdown unlock codes (masked and locked during lockdown)."
+        },
+        "parentEmergencyEmailLocked": {
+          "type": "boolean",
+          "description": "Locks editing/viewing of parent emergency email during urges or active lockdowns."
+        },
+        "emergencyUnlockCodeHash": {
+          "type": "string",
+          "description": "SHA-256 hash of salted 6-digit parent emergency unlock code (plaintext code is never persisted)."
+        },
+        "emergencyUnlockSalt": {
+          "type": "string",
+          "description": "Per-code random salt used when verifying the parent emergency unlock code."
+        },
+        "emergencyUnlockExpiresAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when the pending parent emergency unlock code expires."
+        },
+        "emergencyUnlockAttempts": {
+          "type": "integer",
+          "description": "Failed code verification attempts for the current emergency code (max 5)."
         },
         "lastSyncedDeviceName": {
           "type": "string",

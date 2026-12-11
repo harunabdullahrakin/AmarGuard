@@ -183,6 +183,35 @@ object GuardDecisionEngine {
         BlockedWebRuleEntity(pattern = "1.1.1.3", ruleType = WebRuleType.IP_ADDRESS, category = "Sample IP", isEnabled = false)
     )
 
+    val BUILTIN_NUDE_DOMAINS = setOf(
+        "pornhub.com",
+        "xvideos.com",
+        "xnxx.com",
+        "xhamster.com",
+        "redtube.com",
+        "youporn.com",
+        "spankbang.com",
+        "onlyfans.com",
+        "chaturbate.com",
+        "stripchat.com",
+        "bongacams.com",
+        "livejasmin.com",
+        "rule34.xxx",
+        "nhentai.net",
+        "eporner.com",
+        "tube8.com",
+        "beeg.com",
+        "brazzers.com"
+    )
+
+    fun matchesExplicitAdultHost(host: String): String? {
+        val cleanHost = host.trim().lowercase().trimEnd('.')
+        if (cleanHost.isEmpty()) return null
+        return BUILTIN_NUDE_DOMAINS.firstOrNull { domain ->
+            cleanHost == domain || cleanHost.endsWith(".$domain")
+        }
+    }
+
     fun isMasterLockActive(settings: GuardSettingsState, nowMs: Long = System.currentTimeMillis()): Boolean {
         return settings.strictModeActive && settings.masterLockUntilMs > nowMs
     }
@@ -241,9 +270,55 @@ object GuardDecisionEngine {
         return !isMasterLockActive(settings, nowMs) && settings.lockdownUntilMs <= nowMs && !calmLocked
     }
 
-    fun currentMinuteOfDay(nowMs: Long = System.currentTimeMillis()): Int {
-        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+    fun resolveScheduleTimeZone(timeZoneId: String): java.util.TimeZone {
+        val trimmed = timeZoneId.trim()
+        if (trimmed.isNotEmpty() && trimmed in java.util.TimeZone.getAvailableIDs()) {
+            return java.util.TimeZone.getTimeZone(trimmed)
+        }
+        return java.util.TimeZone.getDefault()
+    }
+
+    fun currentMinuteOfDay(
+        nowMs: Long = System.currentTimeMillis(),
+        timeZoneId: String = ""
+    ): Int {
+        val tz = resolveScheduleTimeZone(timeZoneId)
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
         return cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+    }
+
+    fun formatTimeZoneSummary(
+        timeZoneId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val tz = resolveScheduleTimeZone(timeZoneId)
+        val offsetMins = tz.getOffset(nowMs) / 60_000
+        val sign = if (offsetMins >= 0) "+" else "-"
+        val absMins = kotlin.math.abs(offsetMins)
+        val offsetStr = String.format(
+            java.util.Locale.US,
+            "UTC%s%02d:%02d",
+            sign,
+            absMins / 60,
+            absMins % 60
+        )
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
+        val localClock = String.format(
+            java.util.Locale.US,
+            "%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE)
+        )
+        return "${tz.id} ($offsetStr) • $localClock"
+    }
+
+    fun formatDaysMask(daysMask: Int): String {
+        val mask = daysMask.coerceIn(1, 127)
+        if (mask == 127) return "Every day"
+        if (mask == 62) return "Mon–Fri"
+        if (mask == 65) return "Weekends"
+        val names = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        return names.filterIndexed { idx, _ -> (mask and (1 shl idx)) != 0 }.joinToString(", ")
     }
 
     fun isWithinFocusSchedule(settings: GuardSettingsState, minuteOfDay: Int): Boolean {
@@ -257,6 +332,54 @@ object GuardDecisionEngine {
             // Overnight schedule (e.g., 22:00 to 07:00)
             minuteOfDay >= start || minuteOfDay < end
         }
+    }
+
+    fun isWithinFocusScheduleAt(
+        settings: GuardSettingsState,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!settings.scheduleEnabled) return false
+        val tz = resolveScheduleTimeZone(settings.scheduleTimeZoneId)
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
+        val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val todayIdx = (cal.get(java.util.Calendar.DAY_OF_WEEK) - java.util.Calendar.SUNDAY).coerceIn(0, 6)
+        val mask = settings.scheduleDaysMask.coerceIn(1, 127)
+        val start = settings.scheduleStartMinutes.coerceIn(0, 1439)
+        val end = settings.scheduleEndMinutes.coerceIn(0, 1439)
+        if (start == end) {
+            return (mask and (1 shl todayIdx)) != 0
+        }
+        return if (start < end) {
+            (mask and (1 shl todayIdx)) != 0 && minuteOfDay in start until end
+        } else {
+            // Overnight window crossing midnight in user's timezone:
+            // >= start checks today's weekday bit; < end checks yesterday's weekday bit.
+            if (minuteOfDay >= start) {
+                (mask and (1 shl todayIdx)) != 0
+            } else if (minuteOfDay < end) {
+                val yesterdayIdx = (todayIdx + 6) % 7
+                (mask and (1 shl yesterdayIdx)) != 0
+            } else {
+                false
+            }
+        }
+    }
+
+    fun isBlockingActiveNow(
+        settings: GuardSettingsState,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (settings.lockdownUntilMs > nowMs ||
+            isMasterLockActive(settings, nowMs) ||
+            isCalmModeActive(settings, nowMs)
+        ) {
+            return true
+        }
+        if (!settings.shieldEnabled) return false
+        if (settings.scheduleEnabled && settings.scheduleBlockOnlyDuringWindow) {
+            return isWithinFocusScheduleAt(settings, nowMs)
+        }
+        return true
     }
 
     fun formatMinuteOfDay(minuteOfDay: Int): String {
@@ -323,6 +446,24 @@ object GuardDecisionEngine {
             .trimEnd('/')
     }
 
+    fun normalizeDomainPattern(raw: String): String {
+        return normalizePattern(raw)
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringBefore(':')
+            .trim('.')
+    }
+
+    fun normalizeIpPattern(raw: String): String {
+        return raw.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore(':')
+            .trim()
+    }
+
     fun isValidIpV4(input: String): Boolean {
         val parts = input.trim().split(".")
         if (parts.size != 4) return false
@@ -330,6 +471,15 @@ object GuardDecisionEngine {
             val num = part.toIntOrNull() ?: return@all false
             num in 0..255 && part == num.toString()
         }
+    }
+
+    fun isSafeRoutableIpV4(input: String): Boolean {
+        if (!isValidIpV4(input)) return false
+        val clean = input.trim()
+        if (clean == "0.0.0.0" || clean == "255.255.255.255") return false
+        if (clean.startsWith("127.")) return false
+        if (clean == "10.10.10.2" || clean == "10.10.10.10") return false
+        return true
     }
 
     fun evaluateWindowState(
@@ -341,7 +491,7 @@ object GuardDecisionEngine {
         lockedApps: Map<String, LockedAppEntity>,
         webRules: List<BlockedWebRuleEntity>,
         nowMs: Long = System.currentTimeMillis(),
-        minuteOfDay: Int = currentMinuteOfDay(nowMs),
+        minuteOfDay: Int? = null,
         hasPendingCooldowns: Boolean = false,
         calmSafeSystemPackages: Set<String> = emptySet(),
         allowBatteryGrantFlow: Boolean = false
@@ -366,14 +516,29 @@ object GuardDecisionEngine {
 
         val combinedTextLower = visibleTexts.joinToString(" ").lowercase()
         val combinedIdsLower = visibleViewIds.joinToString(" ").lowercase()
-        val scheduleActiveNow = isWithinFocusSchedule(settings, minuteOfDay)
+        val scheduleActiveNow = if (minuteOfDay != null) {
+            isWithinFocusSchedule(settings, minuteOfDay)
+        } else {
+            isWithinFocusScheduleAt(settings, nowMs)
+        }
+
+        // Exact Time-Based Block mode: outside the user's scheduled timezone window,
+        // routine blocking pauses cleanly unless Calm Mode, Strict Lock, or pending cooldowns require protection.
+        val pausedOutsideSchedule = settings.scheduleEnabled &&
+            settings.scheduleBlockOnlyDuringWindow &&
+            !scheduleActiveNow &&
+            !calmActive &&
+            !masterLocked
+        if (pausedOutsideSchedule && !hasPendingCooldowns) {
+            return GuardDecision.Allow
+        }
 
         val hasActiveCommitment = masterLocked ||
             calmActive ||
             scheduleActiveNow ||
             hasPendingCooldowns ||
-            lockedApps.values.any { isAppActivelyLocked(it, nowMs) }
-        val activeProtectionScope = settings.shieldEnabled || hasActiveCommitment
+            (!pausedOutsideSchedule && lockedApps.values.any { isAppActivelyLocked(it, nowMs) })
+        val activeProtectionScope = (!pausedOutsideSchedule && settings.shieldEnabled) || hasActiveCommitment
 
         // 1. Anti-Power / Shutdown / Restart Menu Shield across Stock, Samsung, Xiaomi, OPPO/OnePlus
         val isPowerHost = foregroundPackage in POWER_MENU_PACKAGES ||
@@ -458,6 +623,11 @@ object GuardDecisionEngine {
                     reason = "Calm Mode is active. Only your allowed apps are open."
                 )
             }
+        }
+
+        // Outside scheduled window with pending cooldowns only: skip routine app/shorts/web blocking
+        if (pausedOutsideSchedule) {
+            return GuardDecision.Allow
         }
 
         // 3. Direct App Lock Check (timed lock OR active Focus Schedule)

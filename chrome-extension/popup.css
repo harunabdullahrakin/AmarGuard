@@ -135,6 +135,7 @@ label {
 }
 
 input[type="text"],
+input[type="time"],
 select {
   background: var(--surface-hi);
   border: 1px solid var(--border);
@@ -143,9 +144,11 @@ select {
   padding: 8px 10px;
   font-size: 12px;
   outline: none;
+  color-scheme: dark;
 }
 
-input[type="text"]:focus {
+input[type="text"]:focus,
+input[type="time"]:focus {
   border-color: var(--accent);
 }
 

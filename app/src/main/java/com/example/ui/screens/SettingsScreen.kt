@@ -65,17 +65,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.SystemUpdate
+import com.example.BuildConfig
 import com.example.data.AppLockType
 import com.example.data.AppThemeColor
+import com.example.data.AppUpdateUiState
 import com.example.data.CooldownActionResult
+import com.example.data.GuardSettingsState
 import com.example.service.GuardWidgetUpdater
 import com.example.ui.CloudAccountInfo
 import com.example.ui.CloudSyncStatus
 import com.example.ui.GuardUiState
 import com.example.ui.components.AppLockDisableDialog
 import com.example.ui.components.AppLockSetupDialog
+import com.example.ui.components.ParentEmergencyUnlockCard
 import com.example.ui.components.PermissionRowItem
 import com.example.ui.components.StatusPill
+import com.example.ui.components.TimeBasedScheduleCard
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -84,6 +90,7 @@ fun SettingsScreen(
     cloudAccount: CloudAccountInfo?,
     cloudSyncStatus: CloudSyncStatus?,
     linkedDeviceCount: Int,
+    onlineDeviceCount: Int,
     onOpenDevicesSync: () -> Unit,
     onToggleDarkMode: () -> Unit,
     onSelectThemeColor: (AppThemeColor) -> Unit,
@@ -97,6 +104,10 @@ fun SettingsScreen(
     onDisableAppLock: (currentSecret: String, onFinished: (CooldownActionResult) -> Unit) -> Unit,
     onToggleAppLockOnBackground: (Boolean) -> Unit,
     onLockAppNow: () -> Unit,
+    onSaveParentEmergencyEmail: (email: String, lockImmediately: Boolean) -> Unit,
+    onLockParentEmergencyEmail: () -> Unit,
+    onSendParentEmergencyCode: () -> Unit,
+    onVerifyParentEmergencyCode: (code: String, onCleared: () -> Unit) -> Unit,
     onRequestAccessibility: () -> Unit,
     onRequestDeviceAdmin: () -> Unit,
     onRequestOverlay: () -> Unit,
@@ -109,6 +120,10 @@ fun SettingsScreen(
     onOpenAdvancedSettings: () -> Unit,
     onReopenPermissionsSetup: () -> Unit,
     onWidgetPinFeedback: (String) -> Unit,
+    onUpdateSchedule: (settingKey: String, label: String, transform: (GuardSettingsState) -> GuardSettingsState) -> Unit = { _, _, _ -> },
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForUpdate: () -> Unit = {},
+    onOpenUpdateDownload: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -170,8 +185,9 @@ fun SettingsScreen(
                         StatusPill(
                             label = when {
                                 cloudAccount == null -> "LOCAL ONLY"
-                                cloudSyncStatus?.isSyncing == true -> "SYNCING"
-                                else -> "$linkedDeviceCount DEVICES"
+                                cloudSyncStatus?.isSyncing == true && linkedDeviceCount == 0 -> "SYNCING"
+                                linkedDeviceCount > 0 -> "$onlineDeviceCount/$linkedDeviceCount ONLINE"
+                                else -> "CONNECTED"
                             },
                             active = cloudAccount != null && cloudSyncStatus?.errorMessage == null
                         )
@@ -345,6 +361,19 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // 0b. Parent Emergency Email Unlock
+        item {
+            ParentEmergencyUnlockCard(
+                settings = uiState.settings,
+                nowMs = uiState.nowMs,
+                isSendingEmail = uiState.isSendingEmergencyEmail,
+                onSaveParentEmail = onSaveParentEmergencyEmail,
+                onLockParentEmail = onLockParentEmergencyEmail,
+                onSendEmergencyCode = onSendParentEmergencyCode,
+                onVerifyEmergencyCode = onVerifyParentEmergencyCode
+            )
         }
 
         // 1. Theme Mode & Accent Theme Colors
@@ -697,7 +726,105 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Shortcut to Advanced Settings
+        // 4b. Exact Time-Based Block (Timezone-Aware)
+        item {
+            TimeBasedScheduleCard(
+                settings = uiState.settings,
+                nowMs = uiState.nowMs,
+                onUpdateSchedule = onUpdateSchedule
+            )
+        }
+
+        // 5. App Updates (GitHub Releases)
+        item {
+            val info = appUpdateState.info
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.SystemUpdate,
+                                contentDescription = "App updates",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = "App Updates", style = MaterialTheme.typography.titleLarge)
+                        }
+                        StatusPill(
+                            label = when {
+                                appUpdateState.isChecking -> "CHECKING"
+                                appUpdateState.hasUpdate -> "v${info?.latestVersion} NEW"
+                                else -> "v${BuildConfig.VERSION_NAME}"
+                            },
+                            active = !appUpdateState.hasUpdate,
+                            isWarning = appUpdateState.hasUpdate
+                        )
+                    }
+
+                    Text(
+                        text = when {
+                            appUpdateState.hasUpdate && info != null ->
+                                "New GitHub Release v${info.latestVersion} is available (installed: v${info.currentVersion})."
+                            else ->
+                                "Installed v${BuildConfig.VERSION_NAME}. Checks GitHub Releases automatically for easy upgrades."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    appUpdateState.errorMessage?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onCheckForUpdate,
+                            enabled = !appUpdateState.isChecking,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("check_app_update_button")
+                        ) {
+                            Text(if (appUpdateState.isChecking) "Checking..." else "Check Updates")
+                        }
+
+                        if (appUpdateState.hasUpdate && info != null && info.apkDownloadUrl.isNotBlank()) {
+                            Button(
+                                onClick = { onOpenUpdateDownload(info.apkDownloadUrl) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("download_app_update_button")
+                            ) {
+                                Text("Update Now")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Shortcut to Advanced Settings
         item {
             OutlinedButton(
                 onClick = onOpenAdvancedSettings,

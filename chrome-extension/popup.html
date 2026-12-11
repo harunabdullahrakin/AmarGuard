@@ -42,9 +42,18 @@
       </section>
 
       <section class="card">
+        <div class="section-title">Content &amp; Shorts Shields</div>
         <label class="toggle-row">
           <span>Master Focus Shield</span>
           <input type="checkbox" id="toggleShield" />
+        </label>
+        <label class="toggle-row">
+          <span>Block Nude Content</span>
+          <input type="checkbox" id="toggleNude" />
+        </label>
+        <label class="toggle-row">
+          <span>Block Semi-Nude Content</span>
+          <input type="checkbox" id="toggleSemiNude" />
         </label>
         <label class="toggle-row">
           <span>Block YouTube Shorts</span>
@@ -62,6 +71,40 @@
           <span>Block TikTok</span>
           <input type="checkbox" id="toggleTiktok" />
         </label>
+        <label class="toggle-row">
+          <span>Block Snapchat Spotlight</span>
+          <input type="checkbox" id="toggleSnapchat" />
+        </label>
+      </section>
+
+      <section class="card" id="scheduleCard">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <div class="section-title" style="margin:0;">Time-Based Block</div>
+          <span id="scheduleBadge" class="pill">OFF</span>
+        </div>
+        <label class="toggle-row">
+          <span>Enable Exact Time Block</span>
+          <input type="checkbox" id="toggleScheduleEnabled" />
+        </label>
+        <label class="toggle-row">
+          <span>Block Exact Time Only</span>
+          <input type="checkbox" id="toggleScheduleOnlyWindow" />
+        </label>
+        <div class="add-row" style="margin-top:4px;">
+          <input id="schedStartInput" type="time" value="22:00" style="flex:1;" />
+          <span class="muted small" style="align-self:center;">to</span>
+          <input id="schedEndInput" type="time" value="06:00" style="flex:1;" />
+          <button id="saveScheduleBtn" class="btn primary small">Save</button>
+        </div>
+        <div id="scheduleTzMeta" class="muted small" style="margin-top:4px;"></div>
+      </section>
+
+      <section class="card" id="devicesCard">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <div class="section-title">Linked Devices</div>
+          <span id="devicesSummary" class="muted small">0 online</span>
+        </div>
+        <ul id="devicesList" class="rules-list"></ul>
       </section>
 
       <section class="card">

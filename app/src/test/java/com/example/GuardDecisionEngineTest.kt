@@ -175,6 +175,83 @@ class GuardDecisionEngineTest {
     }
 
     @Test
+    fun `timezone-aware schedule blocks exact window only in user timezone`() {
+        // 2026-12-10 (Thursday) at 09:30 UTC == 15:30 in Asia/Dhaka (UTC+06:00), 04:30 in America/New_York (UTC-05:00)
+        val utcCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.DECEMBER, 10, 9, 30, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val instantMs = utcCal.timeInMillis
+
+        val dhakaExact = GuardSettingsState(
+            shieldEnabled = true,
+            blockTiktok = true,
+            scheduleEnabled = true,
+            scheduleStartMinutes = 15 * 60 + 15, // 15:15
+            scheduleEndMinutes = 16 * 60 + 0,    // 16:00
+            scheduleDaysMask = 1 shl 4,          // Thursday only (Sun=0..Thu=4)
+            scheduleTimeZoneId = "Asia/Dhaka",
+            scheduleBlockOnlyDuringWindow = true
+        )
+        assertTrue(GuardDecisionEngine.isWithinFocusScheduleAt(dhakaExact, instantMs))
+        assertTrue(GuardDecisionEngine.isBlockingActiveNow(dhakaExact, instantMs))
+
+        // Inside Dhaka window -> TikTok is blocked
+        val blockedDecision = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.zhiliaoapp.musically",
+            selfPackageName = "com.amarguard.rakinisawsome",
+            visibleTexts = emptyList(),
+            visibleViewIds = emptyList(),
+            settings = dhakaExact,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = instantMs
+        )
+        assertTrue(blockedDecision is GuardDecision.BlockApp)
+
+        // Same UTC instant in America/New_York (04:30) is OUTSIDE 15:15–16:00 -> paused & allowed!
+        val nyExact = dhakaExact.copy(scheduleTimeZoneId = "America/New_York")
+        assertFalse(GuardDecisionEngine.isWithinFocusScheduleAt(nyExact, instantMs))
+        assertFalse(GuardDecisionEngine.isBlockingActiveNow(nyExact, instantMs))
+
+        val allowedDecision = GuardDecisionEngine.evaluateWindowState(
+            foregroundPackage = "com.zhiliaoapp.musically",
+            selfPackageName = "com.amarguard.rakinisawsome",
+            visibleTexts = emptyList(),
+            visibleViewIds = emptyList(),
+            settings = nyExact,
+            lockedApps = emptyMap(),
+            webRules = emptyList(),
+            nowMs = instantMs
+        )
+        assertTrue(allowedDecision is GuardDecision.Allow)
+    }
+
+    @Test
+    fun `overnight timezone schedule respects starting weekday across midnight`() {
+        // Friday 2026-12-11 23:00 Asia/Dhaka == 17:00 UTC on Dec 11
+        // Saturday 2026-12-12 02:30 Asia/Dhaka == 20:30 UTC on Dec 11
+        val satEarlyCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Dhaka")).apply {
+            set(2026, java.util.Calendar.DECEMBER, 12, 2, 30, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val fridayOnlyNight = GuardSettingsState(
+            scheduleEnabled = true,
+            scheduleStartMinutes = 22 * 60 + 30, // 22:30
+            scheduleEndMinutes = 6 * 60 + 15,    // 06:15 next morning
+            scheduleDaysMask = 1 shl 5,          // Friday only
+            scheduleTimeZoneId = "Asia/Dhaka",
+            scheduleBlockOnlyDuringWindow = true
+        )
+        assertTrue(GuardDecisionEngine.isWithinFocusScheduleAt(fridayOnlyNight, satEarlyCal.timeInMillis))
+
+        // Saturday 06:15 exact end minute is exclusive -> no longer inside window
+        satEarlyCal.set(java.util.Calendar.HOUR_OF_DAY, 6)
+        satEarlyCal.set(java.util.Calendar.MINUTE, 15)
+        assertFalse(GuardDecisionEngine.isWithinFocusScheduleAt(fridayOnlyNight, satEarlyCal.timeInMillis))
+    }
+
+    @Test
     fun `challenge code generates grouped 16 char string`() {
         val code = GuardDecisionEngine.generateChallengeCode(16)
         assertEquals(19, code.length) // 16 chars + 3 dashes

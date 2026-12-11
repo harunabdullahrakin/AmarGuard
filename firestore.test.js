@@ -170,8 +170,26 @@ test("User profile create, partial update, and security guards", async () => {
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       blockYoutubeShorts: false,
+      blockSemiNudeContent: true,
+      blockNudeContent: true,
+      visualShieldMode: "BLUR_AND_BLOCK",
+      visualSensitivity: "STRICT",
+      parentEmergencyEmail: "parent@example.com",
+      parentEmergencyEmailLocked: true,
+      emergencyUnlockCodeHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      emergencyUnlockSalt: "a1b2c3d4e5f60718",
+      emergencyUnlockExpiresAtMs: Date.now() + 900000,
+      emergencyUnlockAttempts: 0,
       lastSyncedPlatform: "WINDOWS",
       lastSyncedDeviceName: "Workstation PC",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invalid visual mode rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      visualShieldMode: "INVALID_MODE",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
@@ -204,6 +222,33 @@ test("User profile create, partial update, and security guards", async () => {
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       warningThreshold: 99,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid timezone-aware exact time-based schedule update succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      scheduleEnabled: true,
+      scheduleStartMinutes: 14 * 60 + 30,
+      scheduleEndMinutes: 17 * 60 + 45,
+      scheduleDaysMask: 62,
+      scheduleTimeZoneId: "Asia/Dhaka",
+      scheduleBlockOnlyDuringWindow: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invalid schedule bounds rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      scheduleStartMinutes: 1500,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      scheduleDaysMask: 0,
       updatedAt: new Date(Date.now() - 1000),
     })
   );

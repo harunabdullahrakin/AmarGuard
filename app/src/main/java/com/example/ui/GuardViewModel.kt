@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.SelfGuardApplication
 import com.example.data.AppLockType
 import com.example.data.AppThemeColor
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateUiState
 import com.example.data.BlockedWebRuleEntity
 import com.example.data.CooldownActionResult
 import com.example.data.DayUsageSummary
@@ -66,7 +68,8 @@ data class GuardUiState(
     val isAppUnlocked: Boolean = false,
     val appLockFailedAttempts: Int = 0,
     val appLockCooldownUntilMs: Long = 0L,
-    val appLockError: String? = null
+    val appLockError: String? = null,
+    val isSendingEmergencyEmail: Boolean = false
 ) {
     val lockedAppMap: Map<String, LockedAppEntity> by lazy(LazyThreadSafetyMode.NONE) {
         lockedApps.associateBy { it.packageName }
@@ -103,6 +106,9 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     private val _appLockFailedAttempts = MutableStateFlow(0)
     private val _appLockCooldownUntilMs = MutableStateFlow(0L)
     private val _appLockError = MutableStateFlow<String?>(null)
+    private val _isSendingEmergencyEmail = MutableStateFlow(false)
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState
 
     @Volatile
     private var lastInstalledAppsLoadMs = 0L
@@ -134,7 +140,8 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         _isAppUnlocked,
         _appLockFailedAttempts,
         _appLockCooldownUntilMs,
-        _appLockError
+        _appLockError,
+        _isSendingEmergencyEmail
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val settingsLoadedPair = values[0] as Pair<GuardSettingsState, Boolean>
@@ -156,7 +163,8 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
             isAppUnlocked = values[11] as Boolean,
             appLockFailedAttempts = values[12] as Int,
             appLockCooldownUntilMs = values[13] as Long,
-            appLockError = values[14] as String?
+            appLockError = values[14] as String?,
+            isSendingEmergencyEmail = values[15] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -168,6 +176,12 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         GuardForegroundService.ensureRunning(app)
         refreshPermissions()
         refreshInstalledApps(force = true)
+
+        // Check GitHub Releases automatically shortly after launch
+        viewModelScope.launch {
+            delay(2_500L)
+            checkForAppUpdate(silent = true)
+        }
 
         // Single debounced usage-stats pipeline on Dispatchers.IO so startup/resume/events don't query UsageStatsManager repeatedly.
         viewModelScope.launch(Dispatchers.IO) {
@@ -369,17 +383,80 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addWebRule(pattern: String, ruleType: WebRuleType) {
+    fun addWebRule(pattern: String, ruleType: WebRuleType, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             repository.addWebRule(pattern, ruleType).onSuccess {
-                _messages.tryEmit("Blocked: $pattern")
-                if (uiState.value.settings.vpnFilterEnabled && GuardPermissionHelper.getStatus(app).vpnPrepared) {
-                    GuardVpnService.stop(app)
-                    GuardVpnService.start(app)
+                _messages.tryEmit("Blocked: ${pattern.trim()}")
+                onResult?.invoke(true)
+                if (ruleType == WebRuleType.IP_ADDRESS && uiState.value.settings.vpnFilterEnabled) {
+                    val vpnReady = withContext(Dispatchers.IO) {
+                        runCatching { GuardPermissionHelper.getStatus(app).vpnPrepared }.getOrDefault(false)
+                    }
+                    if (vpnReady) {
+                        GuardVpnService.restart(app)
+                    }
                 }
             }.onFailure { err ->
                 _messages.tryEmit(err.message ?: "Invalid rule.")
+                onResult?.invoke(false)
             }
+        }
+    }
+
+    fun setParentEmergencyEmail(email: String, lockImmediately: Boolean, onFinished: ((Result<Unit>) -> Unit)? = null) {
+        viewModelScope.launch {
+            val res = repository.setParentEmergencyEmail(email, lockImmediately)
+            res.onSuccess {
+                _messages.tryEmit(
+                    if (lockImmediately) "Parent emergency email saved and locked."
+                    else "Parent emergency email saved."
+                )
+            }.onFailure { err ->
+                _messages.tryEmit(err.message ?: "Unable to save parent email.")
+            }
+            onFinished?.invoke(res)
+        }
+    }
+
+    fun lockParentEmergencyEmail() {
+        viewModelScope.launch {
+            repository.lockParentEmergencyEmail().onSuccess {
+                _messages.tryEmit("Parent emergency email locked.")
+            }.onFailure { err ->
+                _messages.tryEmit(err.message ?: "Unable to lock parent email.")
+            }
+        }
+    }
+
+    fun sendParentEmergencyUnlockCode(onFinished: ((Result<String>) -> Unit)? = null) {
+        if (_isSendingEmergencyEmail.value) return
+        viewModelScope.launch {
+            _isSendingEmergencyEmail.value = true
+            try {
+                val deviceName = CloudSyncViewModel.resolveAndroidDeviceName()
+                val res = repository.sendParentEmergencyUnlockCode(deviceName)
+                res.onSuccess { masked ->
+                    _messages.tryEmit("6-digit emergency unlock code emailed to $masked.")
+                }.onFailure { err ->
+                    _messages.tryEmit(err.message ?: "Unable to send emergency code.")
+                }
+                onFinished?.invoke(res)
+            } finally {
+                _isSendingEmergencyEmail.value = false
+            }
+        }
+    }
+
+    fun verifyParentEmergencyUnlockCode(code: String, onFinished: ((Result<Unit>) -> Unit)? = null) {
+        viewModelScope.launch {
+            val res = repository.verifyParentEmergencyUnlockCode(code)
+            res.onSuccess {
+                app.overlayManager.forceClearAll()
+                _messages.tryEmit("Emergency unlock approved. Strict locks & lockdown cleared.")
+            }.onFailure { err ->
+                _messages.tryEmit(err.message ?: "Invalid emergency code.")
+            }
+            onFinished?.invoke(res)
         }
     }
 
@@ -681,6 +758,49 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
             _isAppUnlocked.value = false
             _appLockError.value = null
         }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        if (_appUpdateState.value.isChecking) return
+        viewModelScope.launch {
+            _appUpdateState.value = _appUpdateState.value.copy(
+                isChecking = true,
+                errorMessage = null
+            )
+            val result = AppUpdateChecker.checkLatestRelease()
+            result.onSuccess { info ->
+                val prevDismissed = _appUpdateState.value.dismissedVersion
+                _appUpdateState.value = AppUpdateUiState(
+                    isChecking = false,
+                    info = info,
+                    errorMessage = null,
+                    dismissedVersion = if (silent && prevDismissed == info.latestVersion) prevDismissed else null,
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+                if (!silent) {
+                    if (info.isUpdateAvailable) {
+                        _messages.tryEmit("Update v${info.latestVersion} is available!")
+                    } else {
+                        _messages.tryEmit("AmarGuard v${info.currentVersion} is up to date.")
+                    }
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not check for updates."
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    isChecking = false,
+                    errorMessage = if (silent) null else msg,
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+                if (!silent) {
+                    _messages.tryEmit(msg)
+                }
+            }
+        }
+    }
+
+    fun dismissAppUpdateDialog() {
+        val ver = _appUpdateState.value.info?.latestVersion
+        _appUpdateState.value = _appUpdateState.value.copy(dismissedVersion = ver)
     }
 
     fun clearLogs() {

@@ -174,7 +174,21 @@ class VisualGuardService : Service() {
                     continue
                 }
 
-                analyzeLatestFrame(app, settings.visualSensitivity, settings.visualShieldMode)
+                if ((!settings.blockNudeContent && !settings.blockSemiNudeContent) ||
+                    !com.example.data.GuardDecisionEngine.isBlockingActiveNow(settings)
+                ) {
+                    app.overlayManager.clearBlurPatches()
+                    delay(intervalMs)
+                    continue
+                }
+
+                analyzeLatestFrame(
+                    app = app,
+                    sensitivity = settings.visualSensitivity,
+                    mode = settings.visualShieldMode,
+                    blockNude = settings.blockNudeContent,
+                    blockSemiNude = settings.blockSemiNudeContent
+                )
                 delay(intervalMs)
             }
         }
@@ -183,7 +197,9 @@ class VisualGuardService : Service() {
     private suspend fun analyzeLatestFrame(
         app: SelfGuardApplication,
         sensitivity: com.example.data.VisualSensitivity,
-        mode: VisualShieldActionMode
+        mode: VisualShieldActionMode,
+        blockNude: Boolean,
+        blockSemiNude: Boolean
     ) {
         val reader = imageReader ?: return
         val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
@@ -216,7 +232,12 @@ class VisualGuardService : Service() {
             runCatching { image.close() }
         }
 
-        if (result.level == VisualExposureLevel.NONE) {
+        val shouldHandle = when (result.level) {
+            VisualExposureLevel.NONE -> false
+            VisualExposureLevel.NUDE -> blockNude
+            VisualExposureLevel.SEMI_NUDE -> blockSemiNude
+        }
+        if (!shouldHandle) {
             app.overlayManager.clearBlurPatches()
             return
         }

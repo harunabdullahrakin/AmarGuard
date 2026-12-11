@@ -50,6 +50,14 @@ service cloud.firestore {
       return ruleType is string && ruleType in ['DOMAIN', 'IP_ADDRESS', 'KEYWORD'];
     }
 
+    function isValidVisualMode(mode) {
+      return mode is string && mode in ['BLUR_ONLY', 'BLUR_AND_BLOCK', 'BLOCK_ALL'];
+    }
+
+    function isValidVisualSensitivity(sens) {
+      return sens is string && sens in ['LOW', 'BALANCED', 'STRICT'];
+    }
+
     function isValidTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
@@ -68,11 +76,21 @@ service cloud.firestore {
         data.blockInstagramReels is bool &&
         data.blockTiktok is bool &&
         data.blockSnapchatSpotlight is bool &&
+        (!('blockSemiNudeContent' in data) || data.blockSemiNudeContent is bool) &&
+        (!('blockNudeContent' in data) || data.blockNudeContent is bool) &&
+        (!('visualShieldMode' in data) || data.visualShieldMode == null || isValidVisualMode(data.visualShieldMode)) &&
+        (!('visualSensitivity' in data) || data.visualSensitivity == null || isValidVisualSensitivity(data.visualSensitivity)) &&
         data.strictModeActive is bool &&
         data.masterLockUntilMs is int && data.masterLockUntilMs >= 0 &&
         data.calmModeActive is bool &&
         data.calmModeUntilMs is int && data.calmModeUntilMs >= 0 &&
         data.calmPreventExit is bool &&
+        (!('scheduleEnabled' in data) || data.scheduleEnabled is bool) &&
+        (!('scheduleStartMinutes' in data) || (data.scheduleStartMinutes is int && data.scheduleStartMinutes >= 0 && data.scheduleStartMinutes <= 1439)) &&
+        (!('scheduleEndMinutes' in data) || (data.scheduleEndMinutes is int && data.scheduleEndMinutes >= 0 && data.scheduleEndMinutes <= 1439)) &&
+        (!('scheduleDaysMask' in data) || (data.scheduleDaysMask is int && data.scheduleDaysMask >= 1 && data.scheduleDaysMask <= 127)) &&
+        (!('scheduleTimeZoneId' in data) || data.scheduleTimeZoneId == null || (data.scheduleTimeZoneId is string && data.scheduleTimeZoneId.size() <= 64)) &&
+        (!('scheduleBlockOnlyDuringWindow' in data) || data.scheduleBlockOnlyDuringWindow is bool) &&
         isValidDnsProfile(data.dnsFilterProfile) &&
         data.warningThreshold is int && data.warningThreshold >= 1 && data.warningThreshold <= 20 &&
         data.lockdownDurationMinutes is int && data.lockdownDurationMinutes >= 1 && data.lockdownDurationMinutes <= 120 &&
@@ -81,6 +99,12 @@ service cloud.firestore {
         data.totalBlocksCount is int && data.totalBlocksCount >= 0 &&
         (!('accountabilityPartnerName' in data) || data.accountabilityPartnerName == null || (data.accountabilityPartnerName is string && data.accountabilityPartnerName.size() <= 100)) &&
         (!('accountabilityPartnerContact' in data) || data.accountabilityPartnerContact == null || (data.accountabilityPartnerContact is string && data.accountabilityPartnerContact.size() <= 120)) &&
+        (!('parentEmergencyEmail' in data) || data.parentEmergencyEmail == null || (data.parentEmergencyEmail is string && data.parentEmergencyEmail.size() <= 200)) &&
+        (!('parentEmergencyEmailLocked' in data) || data.parentEmergencyEmailLocked is bool) &&
+        (!('emergencyUnlockCodeHash' in data) || data.emergencyUnlockCodeHash == null || (data.emergencyUnlockCodeHash is string && data.emergencyUnlockCodeHash.size() <= 128)) &&
+        (!('emergencyUnlockSalt' in data) || data.emergencyUnlockSalt == null || (data.emergencyUnlockSalt is string && data.emergencyUnlockSalt.size() <= 64)) &&
+        (!('emergencyUnlockExpiresAtMs' in data) || (data.emergencyUnlockExpiresAtMs is int && data.emergencyUnlockExpiresAtMs >= 0)) &&
+        (!('emergencyUnlockAttempts' in data) || (data.emergencyUnlockAttempts is int && data.emergencyUnlockAttempts >= 0 && data.emergencyUnlockAttempts <= 20)) &&
         (!('lastSyncedDeviceName' in data) || data.lastSyncedDeviceName == null || (data.lastSyncedDeviceName is string && data.lastSyncedDeviceName.size() <= 100)) &&
         (!('lastSyncedPlatform' in data) || data.lastSyncedPlatform == null || isValidPlatform(data.lastSyncedPlatform)) &&
         isValidTimestamp(data.createdAt) &&
@@ -162,12 +186,18 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'userId', 'displayName', 'email', 'photoUrl', 'shieldEnabled',
           'blockYoutubeShorts', 'blockFacebookReels', 'blockInstagramReels',
-          'blockTiktok', 'blockSnapchatSpotlight', 'strictModeActive',
-          'masterLockUntilMs', 'calmModeActive', 'calmModeUntilMs',
-          'calmPreventExit', 'dnsFilterProfile', 'warningThreshold',
-          'lockdownDurationMinutes', 'streakStartMs', 'bestStreakDays',
-          'totalBlocksCount', 'accountabilityPartnerName',
-          'accountabilityPartnerContact', 'lastSyncedDeviceName',
+          'blockTiktok', 'blockSnapchatSpotlight', 'blockSemiNudeContent',
+          'blockNudeContent', 'visualShieldMode', 'visualSensitivity',
+          'strictModeActive', 'masterLockUntilMs', 'calmModeActive',
+          'calmModeUntilMs', 'calmPreventExit', 'scheduleEnabled',
+          'scheduleStartMinutes', 'scheduleEndMinutes', 'scheduleDaysMask',
+          'scheduleTimeZoneId', 'scheduleBlockOnlyDuringWindow', 'dnsFilterProfile',
+          'warningThreshold', 'lockdownDurationMinutes', 'streakStartMs',
+          'bestStreakDays', 'totalBlocksCount', 'accountabilityPartnerName',
+          'accountabilityPartnerContact', 'parentEmergencyEmail',
+          'parentEmergencyEmailLocked', 'emergencyUnlockCodeHash',
+          'emergencyUnlockSalt', 'emergencyUnlockExpiresAtMs',
+          'emergencyUnlockAttempts', 'lastSyncedDeviceName',
           'lastSyncedPlatform', 'createdAt', 'updatedAt'
         ]);
 
@@ -180,12 +210,18 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'email', 'photoUrl', 'shieldEnabled',
             'blockYoutubeShorts', 'blockFacebookReels', 'blockInstagramReels',
-            'blockTiktok', 'blockSnapchatSpotlight', 'strictModeActive',
-            'masterLockUntilMs', 'calmModeActive', 'calmModeUntilMs',
-            'calmPreventExit', 'dnsFilterProfile', 'warningThreshold',
-            'lockdownDurationMinutes', 'streakStartMs', 'bestStreakDays',
-            'totalBlocksCount', 'accountabilityPartnerName',
-            'accountabilityPartnerContact', 'lastSyncedDeviceName',
+            'blockTiktok', 'blockSnapchatSpotlight', 'blockSemiNudeContent',
+            'blockNudeContent', 'visualShieldMode', 'visualSensitivity',
+            'strictModeActive', 'masterLockUntilMs', 'calmModeActive',
+            'calmModeUntilMs', 'calmPreventExit', 'scheduleEnabled',
+            'scheduleStartMinutes', 'scheduleEndMinutes', 'scheduleDaysMask',
+            'scheduleTimeZoneId', 'scheduleBlockOnlyDuringWindow', 'dnsFilterProfile',
+            'warningThreshold', 'lockdownDurationMinutes', 'streakStartMs',
+            'bestStreakDays', 'totalBlocksCount', 'accountabilityPartnerName',
+            'accountabilityPartnerContact', 'parentEmergencyEmail',
+            'parentEmergencyEmailLocked', 'emergencyUnlockCodeHash',
+            'emergencyUnlockSalt', 'emergencyUnlockExpiresAtMs',
+            'emergencyUnlockAttempts', 'lastSyncedDeviceName',
             'lastSyncedPlatform', 'updatedAt'
           ])
         );

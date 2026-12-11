@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.SelfImprovement
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -53,6 +56,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +91,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.auth.authStateFlow
 import com.example.auth.signOutFromGoogle
+import com.example.data.AppUpdateChecker
 import com.example.data.CloudDocIds
 import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
@@ -241,7 +246,8 @@ private fun SelfGuardAuthGate(
                             localRepository = app.repository,
                             account = accountInfo,
                             currentDeviceId = getOrCreateStableDeviceId(app),
-                            appVersion = BuildConfig.VERSION_NAME
+                            appVersion = BuildConfig.VERSION_NAME,
+                            prefs = app.getSharedPreferences("selfguard_cloud_device", android.content.Context.MODE_PRIVATE)
                         )
                     }
                 }
@@ -273,6 +279,7 @@ private fun SelfGuardAppShell(
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val cloudSyncStatus = if (cloudSyncViewModel != null) {
         cloudSyncViewModel.syncStatus.collectAsStateWithLifecycle().value
     } else {
@@ -335,12 +342,13 @@ private fun SelfGuardAppShell(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, cloudSyncViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     suppressNextBackgroundLock.value = false
                     viewModel.onAppResumed()
+                    cloudSyncViewModel?.onAppResumed()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     val isConfigChange = (context as? Activity)?.isChangingConfigurations == true
@@ -683,7 +691,9 @@ private fun SelfGuardAppShell(
                                         (!after.blockFacebookReels && before.blockFacebookReels) ||
                                         (!after.blockInstagramReels && before.blockInstagramReels) ||
                                         (!after.blockTiktok && before.blockTiktok) ||
-                                        (!after.blockSnapchatSpotlight && before.blockSnapchatSpotlight)
+                                        (!after.blockSnapchatSpotlight && before.blockSnapchatSpotlight) ||
+                                        (!after.blockNudeContent && before.blockNudeContent) ||
+                                        (!after.blockSemiNudeContent && before.blockSemiNudeContent)
                                     runWithChallengeIfNeeded(weakened, label) {
                                         viewModel.updateSettings(settingKey, label, transform)
                                     }
@@ -795,12 +805,18 @@ private fun SelfGuardAppShell(
                             } else {
                                 CloudUiState.Loading
                             }
-                            val deviceCount = (devicesState as? CloudUiState.Success)?.data?.size ?: 1
+                            val devicesList = (devicesState as? CloudUiState.Success)?.data.orEmpty()
+                            val deviceCount = devicesList.size
+                            val currentDevId = cloudSyncStatus?.currentDeviceId.orEmpty()
+                            val onlineCount = devicesList.count {
+                                it.id == currentDevId || it.isOnline(uiState.nowMs)
+                            }
                             SettingsScreen(
                                 uiState = uiState,
                                 cloudAccount = cloudSyncViewModel?.accountInfo,
                                 cloudSyncStatus = cloudSyncStatus,
                                 linkedDeviceCount = deviceCount,
+                                onlineDeviceCount = onlineCount,
                                 onOpenDevicesSync = {
                                     if (cloudSyncViewModel == null) {
                                         onRequestCloudSignIn()
@@ -822,6 +838,16 @@ private fun SelfGuardAppShell(
                                     }
                                 },
                                 onLockAppNow = { viewModel.lockAppSessionNow() },
+                                onSaveParentEmergencyEmail = { email, lockNow ->
+                                    viewModel.setParentEmergencyEmail(email, lockNow)
+                                },
+                                onLockParentEmergencyEmail = { viewModel.lockParentEmergencyEmail() },
+                                onSendParentEmergencyCode = { viewModel.sendParentEmergencyUnlockCode() },
+                                onVerifyParentEmergencyCode = { code, onCleared ->
+                                    viewModel.verifyParentEmergencyUnlockCode(code) { res ->
+                                        if (res.isSuccess) onCleared()
+                                    }
+                                },
                                 onRequestAccessibility = {
                                     launchExternalSystemFlow {
                                         context.startActivity(GuardPermissionHelper.buildAccessibilitySettingsIntent())
@@ -871,6 +897,26 @@ private fun SelfGuardAppShell(
                                     coroutineScope.launch {
                                         snackbarHostState.showSnackbar(msg)
                                     }
+                                },
+                                onUpdateSchedule = { settingKey, label, transform ->
+                                    val before = uiState.settings
+                                    val after = transform(before)
+                                    val weakened = (!after.scheduleEnabled && before.scheduleEnabled) ||
+                                        (after.scheduleBlockOnlyDuringWindow && !before.scheduleBlockOnlyDuringWindow)
+                                    runWithChallengeIfNeeded(weakened, label) {
+                                        viewModel.updateSettings(settingKey, label, transform)
+                                    }
+                                },
+                                appUpdateState = appUpdateState,
+                                onCheckForUpdate = { viewModel.checkForAppUpdate(silent = false) },
+                                onOpenUpdateDownload = { url ->
+                                    if (AppUpdateChecker.isSafeGitHubUrl(url)) {
+                                        launchExternalSystemFlow {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                            }
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -894,6 +940,7 @@ private fun SelfGuardAppShell(
                                     lockedAppsState = cloudLockedAppsState,
                                     eventsState = cloudEventsState,
                                     onSyncNow = { activeCloudVm.syncNow() },
+                                    onRefreshPresence = { activeCloudVm.onAppResumed() },
                                     onSignOut = {
                                         signOutFromGoogle(
                                             credentialManager = credentialManager,
@@ -939,6 +986,16 @@ private fun SelfGuardAppShell(
                                 onEngageMasterCommitment = { durationMs ->
                                     viewModel.engageMasterStrictCommitment(durationMs)
                                 },
+                                onSaveParentEmergencyEmail = { email, lockNow ->
+                                    viewModel.setParentEmergencyEmail(email, lockNow)
+                                },
+                                onLockParentEmergencyEmail = { viewModel.lockParentEmergencyEmail() },
+                                onSendParentEmergencyCode = { viewModel.sendParentEmergencyUnlockCode() },
+                                onVerifyParentEmergencyCode = { code, onCleared ->
+                                    viewModel.verifyParentEmergencyUnlockCode(code) { res ->
+                                        if (res.isSuccess) onCleared()
+                                    }
+                                },
                                 onRequestDeviceAdmin = {
                                     launchExternalSystemFlow {
                                         deviceAdminLauncher.launch(GuardPermissionHelper.buildDeviceAdminIntent(context))
@@ -964,5 +1021,54 @@ private fun SelfGuardAppShell(
                 action()
             }
         )
+    }
+
+    if (appUpdateState.shouldPromptUser) {
+        val updateInfo = appUpdateState.info
+        if (updateInfo != null) {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissAppUpdateDialog() },
+                title = { Text("Update Available (v${updateInfo.latestVersion})") },
+                text = {
+                    Text(
+                        buildString {
+                            append("A newer version of AmarGuard is available (installed: v${updateInfo.currentVersion}).\n\n")
+                            if (updateInfo.releaseNotes.isNotBlank()) {
+                                append(updateInfo.releaseNotes.take(360))
+                                append("\n\n")
+                            }
+                            append("Tap Download & Install to start the direct APK download in your browser, then tap Open to install.")
+                        }
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.dismissAppUpdateDialog()
+                            if (AppUpdateChecker.isSafeGitHubUrl(updateInfo.apkDownloadUrl)) {
+                                launchExternalSystemFlow {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.apkDownloadUrl))
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("update_dialog_confirm_button")
+                    ) {
+                        Text("Download & Install")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.dismissAppUpdateDialog() },
+                        modifier = Modifier.testTag("update_dialog_later_button")
+                    ) {
+                        Text("Later")
+                    }
+                }
+            )
+        }
     }
 }

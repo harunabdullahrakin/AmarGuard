@@ -59,8 +59,19 @@ class GuardRepository(
     val eventsFlow: Flow<List<GuardEventEntity>> = eventDao.observeRecent()
 
     private val lastWarningTimestampByKey = ConcurrentHashMap<String, Long>()
+    private val pendingLocalWebRuleKeys = ConcurrentHashMap<String, Long>()
+    private val pendingLocalAppPackages = ConcurrentHashMap<String, Long>()
 
     var onPenaltyLockdownTriggered: ((Long) -> Unit)? = null
+
+    fun markLocalWebRuleSynced(ruleType: WebRuleType, pattern: String) {
+        val key = "${ruleType.name}|${pattern.trim().lowercase()}"
+        pendingLocalWebRuleKeys.remove(key)
+    }
+
+    fun markLocalAppSynced(packageName: String) {
+        pendingLocalAppPackages.remove(packageName.trim())
+    }
 
     init {
         scope.launch {
@@ -198,6 +209,7 @@ class GuardRepository(
             lastTriggeredMs = existing?.lastTriggeredMs ?: 0L,
             attemptCount = existing?.attemptCount ?: 0
         )
+        pendingLocalAppPackages[packageName.trim()] = now
         lockedAppDao.upsert(entity)
         pendingChangeDao.deleteById("app:$packageName")
         return Result.success(entity)
@@ -449,28 +461,228 @@ class GuardRepository(
         ) { it.copy(dnsFilterProfile = profile) }
     }
 
-    suspend fun addWebRule(patternInput: String, ruleType: WebRuleType, category: String = "Custom"): Result<Unit> {
-        val cleaned = if (ruleType == WebRuleType.IP_ADDRESS) {
-            patternInput.trim()
-        } else {
-            GuardDecisionEngine.normalizePattern(patternInput)
+    suspend fun addWebRule(patternInput: String, ruleType: WebRuleType, category: String = "Custom"): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleaned = when (ruleType) {
+                    WebRuleType.IP_ADDRESS -> GuardDecisionEngine.normalizeIpPattern(patternInput)
+                    WebRuleType.DOMAIN -> GuardDecisionEngine.normalizeDomainPattern(patternInput)
+                    WebRuleType.KEYWORD -> GuardDecisionEngine.normalizePattern(patternInput)
+                }
+                if (cleaned.isBlank()) {
+                    throw IllegalArgumentException("Enter a valid domain, IP address, or keyword.")
+                }
+                if (cleaned.length > 255) {
+                    throw IllegalArgumentException("Pattern is too long (max 255 characters).")
+                }
+                if (ruleType == WebRuleType.DOMAIN && (!cleaned.contains(".") || cleaned.contains(" "))) {
+                    throw IllegalArgumentException("Enter a valid domain (e.g., reddit.com).")
+                }
+                if (ruleType == WebRuleType.IP_ADDRESS) {
+                    if (!GuardDecisionEngine.isValidIpV4(cleaned)) {
+                        throw IllegalArgumentException("Enter a valid IPv4 address (e.g., 198.51.100.4).")
+                    }
+                    if (!GuardDecisionEngine.isSafeRoutableIpV4(cleaned)) {
+                        throw IllegalArgumentException("Loopback or internal VPN IP addresses cannot be blocked.")
+                    }
+                }
+                val now = System.currentTimeMillis()
+                val masterUntil = _snapshot.value.settings.masterLockUntilMs
+                val existing = webRuleDao.getAllOnce().firstOrNull {
+                    it.ruleType == ruleType && it.pattern.equals(cleaned, ignoreCase = true)
+                }
+                pendingLocalWebRuleKeys["${ruleType.name}|${cleaned.lowercase()}"] = now
+                webRuleDao.upsert(
+                    BlockedWebRuleEntity(
+                        id = existing?.id ?: 0L,
+                        pattern = cleaned,
+                        ruleType = ruleType,
+                        category = existing?.category ?: category,
+                        isEnabled = true,
+                        lockedUntilMs = if (masterUntil > now) maxOf(existing?.lockedUntilMs ?: 0L, masterUntil) else (existing?.lockedUntilMs ?: 0L),
+                        createdAtMs = existing?.createdAtMs ?: now
+                    )
+                )
+            }
         }
-        if (cleaned.isBlank()) {
-            return Result.failure(IllegalArgumentException("Enter a valid domain, IP address, or keyword."))
+
+    suspend fun removeWhatsAppBlocksIfPresent(): Boolean = withContext(Dispatchers.IO) {
+        var removedAny = false
+        val lockedApps = lockedAppDao.getAllOnce()
+        for (app in lockedApps) {
+            if (app.packageName.equals("com.whatsapp", ignoreCase = true) ||
+                app.packageName.equals("com.whatsapp.w4b", ignoreCase = true) ||
+                app.packageName.contains("whatsapp", ignoreCase = true) ||
+                app.appName.contains("whatsapp", ignoreCase = true)
+            ) {
+                lockedAppDao.deleteByPackage(app.packageName)
+                pendingChangeDao.deleteById("app:${app.packageName}")
+                pendingLocalAppPackages.remove(app.packageName)
+                removedAny = true
+            }
         }
-        if (ruleType == WebRuleType.IP_ADDRESS && !GuardDecisionEngine.isValidIpV4(cleaned)) {
-            return Result.failure(IllegalArgumentException("Enter a valid IPv4 address (e.g., 198.51.100.4)."))
+        val webRules = webRuleDao.getAllOnce()
+        for (rule in webRules) {
+            if (rule.pattern.contains("whatsapp", ignoreCase = true)) {
+                webRuleDao.deleteById(rule.id)
+                pendingLocalWebRuleKeys.remove("${rule.ruleType.name}|${rule.pattern.lowercase()}")
+                removedAny = true
+            }
         }
+        removedAny
+    }
+
+    suspend fun setParentEmergencyEmail(emailInput: String, lockImmediately: Boolean): Result<Unit> {
         val now = System.currentTimeMillis()
-        val masterUntil = _snapshot.value.settings.masterLockUntilMs
-        webRuleDao.upsert(
-            BlockedWebRuleEntity(
-                pattern = cleaned,
-                ruleType = ruleType,
-                category = category,
-                isEnabled = true,
-                lockedUntilMs = if (masterUntil > now) masterUntil else 0L,
-                createdAtMs = now
+        val current = _snapshot.value.settings
+        val cleanEmail = emailInput.trim()
+        if (!ParentEmergencyEmailSender.isValidEmail(cleanEmail)) {
+            return Result.failure(IllegalArgumentException("Enter a valid parent or guardian email address."))
+        }
+        val restrictedNow = !GuardDecisionEngine.canDisableShield(current, now)
+        if (current.hasParentEmergencyEmail && (current.parentEmergencyEmailLocked || restrictedNow)) {
+            return Result.failure(
+                IllegalStateException("Parent emergency email is locked and hidden to prevent changes during urges or lockdowns.")
+            )
+        }
+        preferences.update { state ->
+            state.copy(
+                parentEmergencyEmail = cleanEmail,
+                parentEmergencyEmailLocked = lockImmediately || state.parentEmergencyEmailLocked,
+                emergencyUnlockCodeHash = "",
+                emergencyUnlockSalt = "",
+                emergencyUnlockExpiresAtMs = 0L,
+                emergencyUnlockAttempts = 0
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun lockParentEmergencyEmail(): Result<Unit> {
+        val current = _snapshot.value.settings
+        if (!current.hasParentEmergencyEmail) {
+            return Result.failure(IllegalStateException("Save a parent email first before locking it."))
+        }
+        preferences.update { it.copy(parentEmergencyEmailLocked = true) }
+        return Result.success(Unit)
+    }
+
+    suspend fun sendParentEmergencyUnlockCode(deviceName: String): Result<String> {
+        val current = _snapshot.value.settings
+        if (!current.hasParentEmergencyEmail) {
+            return Result.failure(IllegalStateException("Add a parent or guardian email in Settings first."))
+        }
+        val code = ParentEmergencyEmailSender.generateOneTimeCode()
+        val salt = ParentEmergencyEmailSender.generateSaltHex()
+        val hash = ParentEmergencyEmailSender.hashCode(salt, code)
+        val expiresAtMs = System.currentTimeMillis() + EMERGENCY_CODE_TTL_MS
+
+        val sendResult = ParentEmergencyEmailSender.sendEmergencyCodeEmail(
+            parentEmail = current.parentEmergencyEmail,
+            code = code,
+            deviceName = deviceName
+        )
+        if (sendResult.isFailure) {
+            return Result.failure(
+                sendResult.exceptionOrNull() ?: IllegalStateException("Failed to send emergency unlock email.")
+            )
+        }
+
+        preferences.update { state ->
+            state.copy(
+                emergencyUnlockCodeHash = hash,
+                emergencyUnlockSalt = salt,
+                emergencyUnlockExpiresAtMs = expiresAtMs,
+                emergencyUnlockAttempts = 0
+            )
+        }
+        return Result.success(ParentEmergencyEmailSender.maskEmail(current.parentEmergencyEmail))
+    }
+
+    suspend fun verifyParentEmergencyUnlockCode(codeInput: String): Result<Unit> {
+        val now = System.currentTimeMillis()
+        val current = _snapshot.value.settings
+        val candidate = codeInput.filter(Char::isDigit).trim()
+        if (candidate.length != 6) {
+            return Result.failure(IllegalArgumentException("Enter the 6-digit code sent to your parent's email."))
+        }
+        if (current.emergencyUnlockCodeHash.isBlank() || current.emergencyUnlockSalt.isBlank()) {
+            return Result.failure(IllegalStateException("No active emergency code. Request a new code first."))
+        }
+        if (current.emergencyUnlockExpiresAtMs <= now) {
+            preferences.update {
+                it.copy(
+                    emergencyUnlockCodeHash = "",
+                    emergencyUnlockSalt = "",
+                    emergencyUnlockExpiresAtMs = 0L,
+                    emergencyUnlockAttempts = 0
+                )
+            }
+            return Result.failure(IllegalStateException("Emergency code expired. Request a fresh code."))
+        }
+        if (current.emergencyUnlockAttempts >= MAX_EMERGENCY_ATTEMPTS) {
+            preferences.update {
+                it.copy(
+                    emergencyUnlockCodeHash = "",
+                    emergencyUnlockSalt = "",
+                    emergencyUnlockExpiresAtMs = 0L,
+                    emergencyUnlockAttempts = 0
+                )
+            }
+            return Result.failure(IllegalStateException("Too many wrong attempts. Request a new code."))
+        }
+
+        val matches = ParentEmergencyEmailSender.verifyCode(
+            salt = current.emergencyUnlockSalt,
+            candidateCode = candidate,
+            expectedHash = current.emergencyUnlockCodeHash
+        )
+        if (!matches) {
+            val nextAttempts = current.emergencyUnlockAttempts + 1
+            val remaining = (MAX_EMERGENCY_ATTEMPTS - nextAttempts).coerceAtLeast(0)
+            preferences.update {
+                if (nextAttempts >= MAX_EMERGENCY_ATTEMPTS) {
+                    it.copy(
+                        emergencyUnlockCodeHash = "",
+                        emergencyUnlockSalt = "",
+                        emergencyUnlockExpiresAtMs = 0L,
+                        emergencyUnlockAttempts = 0
+                    )
+                } else {
+                    it.copy(emergencyUnlockAttempts = nextAttempts)
+                }
+            }
+            return Result.failure(
+                IllegalArgumentException(
+                    if (remaining == 0) "Too many wrong attempts. Request a new emergency code."
+                    else "Incorrect code ($remaining attempt${if (remaining == 1) "" else "s"} left)."
+                )
+            )
+        }
+
+        preferences.update { state ->
+            state.copy(
+                strictModeActive = false,
+                masterLockUntilMs = 0L,
+                lockdownUntilMs = 0L,
+                calmModeActive = false,
+                calmModeUntilMs = 0L,
+                shortsLockUntilMs = 0L,
+                warningCount = 0,
+                urgeShieldActive = false,
+                emergencyUnlockCodeHash = "",
+                emergencyUnlockSalt = "",
+                emergencyUnlockExpiresAtMs = 0L,
+                emergencyUnlockAttempts = 0
+            )
+        }
+        eventDao.insert(
+            GuardEventEntity(
+                eventType = GuardEventType.PARENT_EMERGENCY_UNLOCK,
+                title = "Parent Emergency Unlock Used",
+                detail = "Active lockdown, strict commitment, and Calm Mode unlocked with parent email code.",
+                countsAsWarning = false,
+                timestampMs = now
             )
         )
         return Result.success(Unit)
@@ -672,6 +884,8 @@ class GuardRepository(
                     state.copy(dnsFilterProfile = it)
                 } ?: state
                 "visualShieldEnabled" -> state.copy(visualShieldEnabled = false)
+                "blockSemiNudeContent" -> state.copy(blockSemiNudeContent = false)
+                "blockNudeContent" -> state.copy(blockNudeContent = false)
                 "visualShieldMode" -> runCatching { VisualShieldActionMode.valueOf(strValue) }.getOrNull()?.let {
                     state.copy(visualShieldMode = it)
                 } ?: state
@@ -717,6 +931,8 @@ class GuardRepository(
             (!proposed.vpnFilterEnabled && current.vpnFilterEnabled) ||
             (current.vpnFilterEnabled && proposed.dnsFilterProfile.ordinal > current.dnsFilterProfile.ordinal) ||
             (!proposed.visualShieldEnabled && current.visualShieldEnabled) ||
+            (!proposed.blockSemiNudeContent && current.blockSemiNudeContent) ||
+            (!proposed.blockNudeContent && current.blockNudeContent) ||
             (current.visualShieldEnabled && proposed.visualShieldMode.ordinal < current.visualShieldMode.ordinal) ||
             (current.visualShieldEnabled && proposed.visualSensitivity.ordinal < current.visualSensitivity.ordinal) ||
             (current.visualShieldEnabled && proposed.visualScanIntervalMs > current.visualScanIntervalMs) ||
@@ -1019,6 +1235,8 @@ class GuardRepository(
                 profile.streakStartMs > 0L -> profile.streakStartMs
                 else -> current.streakStartMs
             }
+            val remoteVisualMode = profile.resolvedVisualShieldMode()
+            val remoteVisualSens = profile.resolvedVisualSensitivity()
             val next = current.copy(
                 shieldEnabled = profile.shieldEnabled,
                 blockYoutubeShorts = profile.blockYoutubeShorts,
@@ -1026,11 +1244,28 @@ class GuardRepository(
                 blockInstagramReels = profile.blockInstagramReels,
                 blockTiktok = profile.blockTiktok,
                 blockSnapchatSpotlight = profile.blockSnapchatSpotlight,
+                blockSemiNudeContent = profile.blockSemiNudeContent,
+                blockNudeContent = profile.blockNudeContent,
+                visualShieldMode = remoteVisualMode,
+                visualSensitivity = remoteVisualSens,
+                parentEmergencyEmail = profile.parentEmergencyEmail?.takeIf { it.isNotBlank() }
+                    ?: current.parentEmergencyEmail,
+                parentEmergencyEmailLocked = profile.parentEmergencyEmailLocked || current.parentEmergencyEmailLocked,
+                emergencyUnlockCodeHash = profile.emergencyUnlockCodeHash ?: current.emergencyUnlockCodeHash,
+                emergencyUnlockSalt = profile.emergencyUnlockSalt ?: current.emergencyUnlockSalt,
+                emergencyUnlockExpiresAtMs = profile.emergencyUnlockExpiresAtMs ?: current.emergencyUnlockExpiresAtMs,
+                emergencyUnlockAttempts = profile.emergencyUnlockAttempts ?: current.emergencyUnlockAttempts,
                 strictModeActive = profile.strictModeActive,
                 masterLockUntilMs = profile.masterLockUntilMs,
                 calmModeActive = profile.calmModeActive,
                 calmModeUntilMs = profile.calmModeUntilMs,
                 calmPreventExit = profile.calmPreventExit,
+                scheduleEnabled = profile.scheduleEnabled ?: current.scheduleEnabled,
+                scheduleStartMinutes = (profile.scheduleStartMinutes ?: current.scheduleStartMinutes).coerceIn(0, 1439),
+                scheduleEndMinutes = (profile.scheduleEndMinutes ?: current.scheduleEndMinutes).coerceIn(0, 1439),
+                scheduleDaysMask = (profile.scheduleDaysMask ?: current.scheduleDaysMask).coerceIn(1, 127),
+                scheduleTimeZoneId = profile.scheduleTimeZoneId?.trim()?.takeIf { it.isNotEmpty() } ?: current.scheduleTimeZoneId,
+                scheduleBlockOnlyDuringWindow = profile.scheduleBlockOnlyDuringWindow ?: current.scheduleBlockOnlyDuringWindow,
                 dnsFilterProfile = remoteDns,
                 warningThreshold = profile.warningThreshold.coerceIn(1, 20),
                 lockdownDurationMinutes = profile.lockdownDurationMinutes.coerceIn(1, 120),
@@ -1046,6 +1281,7 @@ class GuardRepository(
 
     suspend fun applyRemoteCloudWebRules(remoteRules: List<CloudWebRule>) {
         if (remoteRules.isEmpty()) return
+        val now = System.currentTimeMillis()
         val localExisting = webRuleDao.getAllOnce()
         val localByKey = localExisting.associateBy { "${it.ruleType.name}|${it.pattern.lowercase()}" }
         val remoteKeys = HashSet<String>(remoteRules.size)
@@ -1056,6 +1292,7 @@ class GuardRepository(
             if (cleanPattern.isBlank()) continue
             val key = "${type.name}|$cleanPattern"
             remoteKeys.add(key)
+            pendingLocalWebRuleKeys.remove(key)
             val existing = localByKey[key]
             val target = BlockedWebRuleEntity(
                 id = existing?.id ?: 0L,
@@ -1064,7 +1301,7 @@ class GuardRepository(
                 category = remote.category.ifBlank { "Custom" },
                 isEnabled = remote.enabled,
                 lockedUntilMs = remote.lockedUntilMs,
-                createdAtMs = if (remote.createdAtMs > 0L) remote.createdAtMs else (existing?.createdAtMs ?: System.currentTimeMillis())
+                createdAtMs = if (remote.createdAtMs > 0L) remote.createdAtMs else (existing?.createdAtMs ?: now)
             )
             if (existing == null ||
                 existing.isEnabled != target.isEnabled ||
@@ -1075,10 +1312,12 @@ class GuardRepository(
             }
         }
 
-        // Remove local rules that were deleted on another synced device
+        // Remove local rules deleted on another device, EXCEPT rules just added locally awaiting outbound push
         for (local in localExisting) {
             val key = "${local.ruleType.name}|${local.pattern.lowercase()}"
-            if (key !in remoteKeys) {
+            val pendingAddedAt = pendingLocalWebRuleKeys[key]
+            val isPendingPush = pendingAddedAt != null && (now - pendingAddedAt) < PENDING_LOCAL_SYNC_GRACE_MS
+            if (key !in remoteKeys && !isPendingPush) {
                 webRuleDao.deleteById(local.id)
             }
         }
@@ -1087,6 +1326,7 @@ class GuardRepository(
     suspend fun applyRemoteAndroidLockedApps(remoteApps: List<CloudLockedApp>) {
         val androidRemote = remoteApps.filter { it.resolvedPlatform() == DevicePlatform.ANDROID }
         if (androidRemote.isEmpty()) return
+        val now = System.currentTimeMillis()
         val localExisting = lockedAppDao.getAllOnce()
         val localByPkg = localExisting.associateBy { it.packageName }
         val remotePkgs = HashSet<String>(androidRemote.size)
@@ -1095,6 +1335,7 @@ class GuardRepository(
             val pkg = remote.appIdentifier.trim()
             if (pkg.isBlank()) continue
             remotePkgs.add(pkg)
+            pendingLocalAppPackages.remove(pkg)
             val existing = localByPkg[pkg]
             val target = LockedAppEntity(
                 packageName = pkg,
@@ -1104,7 +1345,7 @@ class GuardRepository(
                 isStrictLocked = remote.strictLocked,
                 blockInstalledReinstall = remote.blockReinstall,
                 unlockCooldownMinutes = remote.unlockCooldownMinutes.coerceIn(0, 1440),
-                createdAtMs = if (remote.createdAtMs > 0L) remote.createdAtMs else (existing?.createdAtMs ?: System.currentTimeMillis()),
+                createdAtMs = if (remote.createdAtMs > 0L) remote.createdAtMs else (existing?.createdAtMs ?: now),
                 lastTriggeredMs = existing?.lastTriggeredMs ?: 0L,
                 attemptCount = existing?.attemptCount ?: 0
             )
@@ -1120,9 +1361,17 @@ class GuardRepository(
         }
 
         for (local in localExisting) {
-            if (local.packageName !in remotePkgs) {
+            val pendingAddedAt = pendingLocalAppPackages[local.packageName]
+            val isPendingPush = pendingAddedAt != null && (now - pendingAddedAt) < PENDING_LOCAL_SYNC_GRACE_MS
+            if (local.packageName !in remotePkgs && !isPendingPush) {
                 lockedAppDao.deleteByPackage(local.packageName)
             }
         }
+    }
+
+    companion object {
+        private const val EMERGENCY_CODE_TTL_MS = 15L * 60L * 1000L
+        private const val MAX_EMERGENCY_ATTEMPTS = 5
+        private const val PENDING_LOCAL_SYNC_GRACE_MS = 20_000L
     }
 }

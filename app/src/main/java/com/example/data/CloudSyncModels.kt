@@ -43,11 +43,27 @@ data class CloudUserProfile(
     val blockInstagramReels: Boolean = true,
     val blockTiktok: Boolean = true,
     val blockSnapchatSpotlight: Boolean = false,
+    val blockSemiNudeContent: Boolean = true,
+    val blockNudeContent: Boolean = true,
+    val visualShieldMode: String = VisualShieldActionMode.BLUR_AND_BLOCK.name,
+    val visualSensitivity: String = VisualSensitivity.BALANCED.name,
+    val parentEmergencyEmail: String? = null,
+    val parentEmergencyEmailLocked: Boolean = false,
+    val emergencyUnlockCodeHash: String? = null,
+    val emergencyUnlockSalt: String? = null,
+    val emergencyUnlockExpiresAtMs: Long? = null,
+    val emergencyUnlockAttempts: Int? = null,
     val strictModeActive: Boolean = false,
     val masterLockUntilMs: Long = 0L,
     val calmModeActive: Boolean = false,
     val calmModeUntilMs: Long = 0L,
     val calmPreventExit: Boolean = true,
+    val scheduleEnabled: Boolean? = null,
+    val scheduleStartMinutes: Int? = null,
+    val scheduleEndMinutes: Int? = null,
+    val scheduleDaysMask: Int? = null,
+    val scheduleTimeZoneId: String? = null,
+    val scheduleBlockOnlyDuringWindow: Boolean? = null,
     val dnsFilterProfile: String = DnsFilterProfile.CLEANBROWSING_FAMILY.name,
     val warningThreshold: Int = 3,
     val lockdownDurationMinutes: Int = 5,
@@ -64,6 +80,14 @@ data class CloudUserProfile(
     fun resolvedDnsProfile(): DnsFilterProfile =
         DnsFilterProfile.entries.firstOrNull { it.name == dnsFilterProfile }
             ?: DnsFilterProfile.CLEANBROWSING_FAMILY
+
+    fun resolvedVisualShieldMode(): VisualShieldActionMode =
+        VisualShieldActionMode.entries.firstOrNull { it.name == visualShieldMode }
+            ?: VisualShieldActionMode.BLUR_AND_BLOCK
+
+    fun resolvedVisualSensitivity(): VisualSensitivity =
+        VisualSensitivity.entries.firstOrNull { it.name == visualSensitivity }
+            ?: VisualSensitivity.BALANCED
 }
 
 @Keep
@@ -118,6 +142,15 @@ data class SyncedDevice(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedPlatform(): DevicePlatform = DevicePlatform.fromRaw(platform)
+
+    fun isOnline(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (lastSeenMs <= 0L) return false
+        return (nowMs - lastSeenMs) in -60_000L..ONLINE_WINDOW_MS
+    }
+
+    companion object {
+        const val ONLINE_WINDOW_MS = 180_000L
+    }
 }
 
 @Keep

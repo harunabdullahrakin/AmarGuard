@@ -226,6 +226,36 @@ fun FiltersScreen(
         }
 
         item {
+            ShieldToggleCard(
+                title = "Nude Content Block",
+                icon = Icons.Filled.PublicOff,
+                checked = uiState.settings.blockNudeContent,
+                lockedByStrictMode = uiState.isMasterLocked,
+                tag = "toggle_block_nude",
+                onCheckedChange = { enabled ->
+                    onUpdateSetting("blockNudeContent", "Disable Nude Content Block") {
+                        it.copy(blockNudeContent = enabled)
+                    }
+                }
+            )
+        }
+
+        item {
+            ShieldToggleCard(
+                title = "Semi-Nude Content Block",
+                icon = Icons.Filled.RemoveRedEye,
+                checked = uiState.settings.blockSemiNudeContent,
+                lockedByStrictMode = uiState.isMasterLocked,
+                tag = "toggle_block_semi_nude",
+                onCheckedChange = { enabled ->
+                    onUpdateSetting("blockSemiNudeContent", "Disable Semi-Nude Content Block") {
+                        it.copy(blockSemiNudeContent = enabled)
+                    }
+                }
+            )
+        }
+
+        item {
             Text(
                 text = "Short-Form Blockers",
                 style = MaterialTheme.typography.titleLarge,
@@ -448,9 +478,13 @@ fun FiltersScreen(
 
                         Button(
                             onClick = {
-                                onAddWebRule(ruleInput, selectedType)
-                                ruleInput = ""
+                                val candidate = ruleInput.trim()
+                                if (candidate.isNotEmpty()) {
+                                    onAddWebRule(candidate, selectedType)
+                                    ruleInput = ""
+                                }
                             },
+                            enabled = ruleInput.isNotBlank(),
                             modifier = Modifier
                                 .height(54.dp)
                                 .testTag("add_web_rule_button"),

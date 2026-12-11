@@ -46,10 +46,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -111,6 +114,7 @@ fun DevicesSyncScreen(
     lockedAppsState: CloudUiState<List<CloudLockedApp>>,
     eventsState: CloudUiState<List<CloudGuardEvent>>,
     onSyncNow: () -> Unit,
+    onRefreshPresence: () -> Unit = {},
     onSignOut: () -> Unit,
     onRemoveDevice: (SyncedDevice) -> Unit,
     onLockDesktopApp: (platform: DevicePlatform, processName: String, label: String, durationMs: Long) -> Unit,
@@ -120,6 +124,15 @@ fun DevicesSyncScreen(
     var selectedDesktopPlatform by remember { mutableStateOf(DevicePlatform.WINDOWS) }
     var desktopProcessInput by remember { mutableStateOf("") }
     var desktopLabelInput by remember { mutableStateOf("") }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        onRefreshPresence()
+        while (true) {
+            delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -283,8 +296,14 @@ fun DevicesSyncScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        val count = (devicesState as? CloudUiState.Success)?.data?.size ?: 0
-                        StatusPill(label = "$count ACTIVE", active = count > 0)
+                        val devicesList = (devicesState as? CloudUiState.Success)?.data.orEmpty()
+                        val onlineCount = devicesList.count {
+                            it.id == syncStatus.currentDeviceId || it.isOnline(nowMs)
+                        }
+                        StatusPill(
+                            label = "$onlineCount ONLINE • ${devicesList.size} LINKED",
+                            active = onlineCount > 0
+                        )
                     }
 
                     when (devicesState) {
@@ -340,6 +359,7 @@ fun DevicesSyncScreen(
                                                 tint = MaterialTheme.colorScheme.primary
                                             )
                                             Column(modifier = Modifier.weight(1f)) {
+                                                val isOnline = isCurrent || device.isOnline(nowMs)
                                                 Text(
                                                     text = if (isCurrent) "${device.deviceName} (This device)" else device.deviceName,
                                                     style = MaterialTheme.typography.titleSmall,
@@ -348,14 +368,15 @@ fun DevicesSyncScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = "${platform.label} • Seen ${formatTime(device.lastSeenMs)}",
+                                                    text = "${platform.label} • ${if (isOnline) "Online" else "Offline"} • ${formatRelativeTime(device.lastSeenMs, nowMs)} • Shield ${if (device.shieldActive) "ON" else "OFF"}",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                             StatusPill(
-                                                label = if (device.shieldActive) "ON" else "OFF",
-                                                active = device.shieldActive
+                                                label = if (isCurrent || device.isOnline(nowMs)) "ONLINE" else "OFFLINE",
+                                                active = isCurrent || device.isOnline(nowMs),
+                                                isWarning = !(isCurrent || device.isOnline(nowMs))
                                             )
                                             if (!isCurrent) {
                                                 IconButton(
@@ -678,4 +699,15 @@ private fun CompanionSetupCard(
 private fun formatTime(timestampMs: Long): String {
     if (timestampMs <= 0L) return "just now"
     return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(timestampMs))
+}
+
+private fun formatRelativeTime(timestampMs: Long, nowMs: Long): String {
+    if (timestampMs <= 0L) return "just now"
+    val diffSec = ((nowMs - timestampMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 45L -> "Just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86400L -> "${diffSec / 3600L}h ago"
+        else -> formatTime(timestampMs)
+    }
 }

@@ -166,7 +166,15 @@ class CloudSyncRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
                 createPayload.putAll(mutableFields)
-                docRef.set(createPayload).await()
+                try {
+                    docRef.set(createPayload).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        docRef.update(mutableFields).await()
+                    } else {
+                        throw e
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -192,31 +200,31 @@ class CloudSyncRepository(
             val safeLockedUntil = rule.lockedUntilMs.coerceAtLeast(0L)
             val safeCreatedAtMs = rule.createdAtMs.coerceAtLeast(0L)
 
+            val updateFields = mapOf<String, Any>(
+                "pattern" to pattern,
+                "ruleType" to rule.ruleType.name,
+                "category" to safeCategory,
+                "enabled" to rule.isEnabled,
+                "lockedUntilMs" to safeLockedUntil,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
             if (existingSnap.exists()) {
-                docRef.update(
-                    mapOf(
-                        "pattern" to pattern,
-                        "ruleType" to rule.ruleType.name,
-                        "category" to safeCategory,
-                        "enabled" to rule.isEnabled,
-                        "lockedUntilMs" to safeLockedUntil,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                docRef.update(updateFields).await()
             } else {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "pattern" to pattern,
-                        "ruleType" to rule.ruleType.name,
-                        "category" to safeCategory,
-                        "enabled" to rule.isEnabled,
-                        "lockedUntilMs" to safeLockedUntil,
-                        "createdAtMs" to safeCreatedAtMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val createFields = HashMap<String, Any>(updateFields).apply {
+                    put("userId", uid)
+                    put("createdAtMs", safeCreatedAtMs)
+                    put("createdAt", FieldValue.serverTimestamp())
+                }
+                try {
+                    docRef.set(createFields).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        docRef.update(updateFields).await()
+                    } else {
+                        throw e
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -275,35 +283,34 @@ class CloudSyncRepository(
             val safeUntil = lockedUntilMs.coerceAtLeast(0L)
             val safeCreatedMs = createdAtMs.coerceAtLeast(0L)
 
+            val updateFields = mapOf<String, Any>(
+                "appName" to cleanName,
+                "locked" to locked,
+                "lockedUntilMs" to safeUntil,
+                "strictLocked" to strictLocked,
+                "blockReinstall" to blockReinstall,
+                "unlockCooldownMinutes" to safeCooldown,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
             if (existingSnap.exists()) {
-                docRef.update(
-                    mapOf(
-                        "appName" to cleanName,
-                        "locked" to locked,
-                        "lockedUntilMs" to safeUntil,
-                        "strictLocked" to strictLocked,
-                        "blockReinstall" to blockReinstall,
-                        "unlockCooldownMinutes" to safeCooldown,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                docRef.update(updateFields).await()
             } else {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "platform" to safePlatform.name,
-                        "appIdentifier" to cleanId,
-                        "appName" to cleanName,
-                        "locked" to locked,
-                        "lockedUntilMs" to safeUntil,
-                        "strictLocked" to strictLocked,
-                        "blockReinstall" to blockReinstall,
-                        "unlockCooldownMinutes" to safeCooldown,
-                        "createdAtMs" to safeCreatedMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val createFields = HashMap<String, Any>(updateFields).apply {
+                    put("userId", uid)
+                    put("platform", safePlatform.name)
+                    put("appIdentifier", cleanId)
+                    put("createdAtMs", safeCreatedMs)
+                    put("createdAt", FieldValue.serverTimestamp())
+                }
+                try {
+                    docRef.set(createFields).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        docRef.update(updateFields).await()
+                    } else {
+                        throw e
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -355,35 +362,67 @@ class CloudSyncRepository(
             val docRef = db.collection("users").document(uid).collection("devices").document(deviceId)
             val existingSnap = docRef.get().await()
 
+            val updateFields = mapOf<String, Any>(
+                "deviceName" to safeName,
+                "appVersion" to safeVersion,
+                "shieldActive" to shieldActive,
+                "lastSeenMs" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
             if (existingSnap.exists()) {
-                docRef.update(
-                    mapOf(
-                        "deviceName" to safeName,
-                        "appVersion" to safeVersion,
-                        "shieldActive" to shieldActive,
-                        "lastSeenMs" to nowMs,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                docRef.update(updateFields).await()
             } else {
-                docRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "deviceName" to safeName,
-                        "platform" to DevicePlatform.ANDROID.name,
-                        "appVersion" to safeVersion,
-                        "shieldActive" to shieldActive,
-                        "lastSeenMs" to nowMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val createFields = HashMap<String, Any>(updateFields).apply {
+                    put("userId", uid)
+                    put("platform", DevicePlatform.ANDROID.name)
+                    put("createdAt", FieldValue.serverTimestamp())
+                }
+                try {
+                    docRef.set(createFields).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        docRef.update(updateFields).await()
+                    } else {
+                        throw e
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeWhatsAppFromCloud(userId: String): Result<Int> {
+        return try {
+            val uid = requireUserId(userId)
+            var deletedCount = 0
+            val appsSnap = db.collection("users").document(uid).collection("locked_apps").get().await()
+            for (doc in appsSnap.documents) {
+                val appId = doc.getString("appIdentifier").orEmpty()
+                val appName = doc.getString("appName").orEmpty()
+                if (appId.contains("whatsapp", ignoreCase = true) ||
+                    appName.contains("whatsapp", ignoreCase = true)
+                ) {
+                    doc.reference.delete().await()
+                    deletedCount++
+                }
+            }
+            val rulesSnap = db.collection("users").document(uid).collection("web_rules").get().await()
+            for (doc in rulesSnap.documents) {
+                val pattern = doc.getString("pattern").orEmpty()
+                if (pattern.contains("whatsapp", ignoreCase = true)) {
+                    doc.reference.delete().await()
+                    deletedCount++
+                }
+            }
+            Result.success(deletedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -458,11 +497,27 @@ class CloudSyncRepository(
             "blockInstagramReels" to settings.blockInstagramReels,
             "blockTiktok" to settings.blockTiktok,
             "blockSnapchatSpotlight" to settings.blockSnapchatSpotlight,
+            "blockSemiNudeContent" to settings.blockSemiNudeContent,
+            "blockNudeContent" to settings.blockNudeContent,
+            "visualShieldMode" to settings.visualShieldMode.name,
+            "visualSensitivity" to settings.visualSensitivity.name,
+            "parentEmergencyEmail" to settings.parentEmergencyEmail.trim().take(200),
+            "parentEmergencyEmailLocked" to settings.parentEmergencyEmailLocked,
+            "emergencyUnlockCodeHash" to settings.emergencyUnlockCodeHash.trim().take(128),
+            "emergencyUnlockSalt" to settings.emergencyUnlockSalt.trim().take(64),
+            "emergencyUnlockExpiresAtMs" to settings.emergencyUnlockExpiresAtMs.coerceAtLeast(0L),
+            "emergencyUnlockAttempts" to settings.emergencyUnlockAttempts.coerceIn(0, 20),
             "strictModeActive" to settings.strictModeActive,
             "masterLockUntilMs" to settings.masterLockUntilMs.coerceAtLeast(0L),
             "calmModeActive" to settings.calmModeActive,
             "calmModeUntilMs" to settings.calmModeUntilMs.coerceAtLeast(0L),
             "calmPreventExit" to settings.calmPreventExit,
+            "scheduleEnabled" to settings.scheduleEnabled,
+            "scheduleStartMinutes" to settings.scheduleStartMinutes.coerceIn(0, 1439),
+            "scheduleEndMinutes" to settings.scheduleEndMinutes.coerceIn(0, 1439),
+            "scheduleDaysMask" to settings.scheduleDaysMask.coerceIn(1, 127),
+            "scheduleTimeZoneId" to settings.scheduleTimeZoneId.trim().ifBlank { java.util.TimeZone.getDefault().id }.take(64),
+            "scheduleBlockOnlyDuringWindow" to settings.scheduleBlockOnlyDuringWindow,
             "dnsFilterProfile" to settings.dnsFilterProfile.name,
             "warningThreshold" to settings.warningThreshold.coerceIn(1, 20),
             "lockdownDurationMinutes" to settings.lockdownDurationMinutes.coerceIn(1, 120),

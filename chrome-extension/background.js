@@ -7,6 +7,7 @@ import {
   firestoreDelete,
   firestoreGet,
   firestoreList,
+  firestoreUpsert,
   refreshFirebaseToken,
   signInWithAuthCallback,
 } from "./firebase-rest.js";
@@ -32,6 +33,37 @@ const EXTENSION_SETTINGS_URL_PATTERNS = [
   /^chrome:\/\/settings\/extensions(?:\/|\?|#|$)/i,
 ];
 
+const WHATSAPP_CLEANUP_EMAIL = "harunabdullahrakin@gmail.com";
+const BUILTIN_NUDE_DOMAINS = [
+  "pornhub.com",
+  "xvideos.com",
+  "xnxx.com",
+  "xhamster.com",
+  "redtube.com",
+  "youporn.com",
+  "spankbang.com",
+  "onlyfans.com",
+  "chaturbate.com",
+  "stripchat.com",
+  "bongacams.com",
+  "livejasmin.com",
+  "rule34.xxx",
+  "nhentai.net",
+  "eporner.com",
+  "tube8.com",
+  "beeg.com",
+  "brazzers.com",
+  "hentaihaven.xxx",
+  "hanime.tv",
+];
+const BUILTIN_SEMI_NUDE_URL_KEYWORDS = [
+  "nsfw",
+  "onlyfans",
+  "bikini-haul",
+  "lingerie-try-on",
+  "try-on-haul-lingerie",
+];
+
 const DEFAULT_SETTINGS = {
   shieldEnabled: true,
   blockYoutubeShorts: true,
@@ -39,6 +71,10 @@ const DEFAULT_SETTINGS = {
   blockInstagramReels: true,
   blockTiktok: true,
   blockSnapchatSpotlight: false,
+  blockSemiNudeContent: true,
+  blockNudeContent: true,
+  visualShieldMode: "BLUR_AND_BLOCK",
+  visualSensitivity: "BALANCED",
   strictModeActive: false,
   masterLockUntilMs: 0,
   calmModeActive: false,
@@ -50,7 +86,108 @@ const DEFAULT_SETTINGS = {
   streakStartMs: 0,
   bestStreakDays: 0,
   totalBlocksCount: 0,
+  scheduleEnabled: false,
+  scheduleStartMinutes: 22 * 60,
+  scheduleEndMinutes: 6 * 60,
+  scheduleDaysMask: 127,
+  scheduleTimeZoneId: "",
+  scheduleBlockOnlyDuringWindow: true,
 };
+
+const WEEKDAY_SHORT_TO_INDEX = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+function getSystemTimeZoneId() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+function resolveScheduleTimeZone(tzId) {
+  const candidate = String(tzId || "").trim();
+  if (candidate) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(new Date());
+      return candidate;
+    } catch {
+      // Invalid IANA zone — fallback to browser timezone
+    }
+  }
+  return getSystemTimeZoneId();
+}
+
+function getLocalPartsInTimeZone(tzId, nowMs = Date.now()) {
+  const resolvedTz = resolveScheduleTimeZone(tzId);
+  const date = new Date(nowMs);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolvedTz,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  let weekday = "Sun";
+  let hour = 0;
+  let minute = 0;
+  for (const p of parts) {
+    if (p.type === "weekday") weekday = p.value;
+    else if (p.type === "hour") hour = Number(p.value) % 24;
+    else if (p.type === "minute") minute = Number(p.value) % 60;
+  }
+  const dayIdx = WEEKDAY_SHORT_TO_INDEX[weekday] ?? date.getDay();
+  return { resolvedTz, dayIdx, hour, minute, minuteOfDay: hour * 60 + minute };
+}
+
+function isWithinFocusScheduleAt(settings, nowMs = Date.now()) {
+  if (!settings || !settings.scheduleEnabled) return false;
+  const start = Math.max(0, Math.min(1439, Math.round(Number(settings.scheduleStartMinutes ?? 22 * 60))));
+  const end = Math.max(0, Math.min(1439, Math.round(Number(settings.scheduleEndMinutes ?? 6 * 60))));
+  const daysMask = Math.max(1, Math.min(127, Math.round(Number(settings.scheduleDaysMask ?? 127))));
+  const { dayIdx, minuteOfDay } = getLocalPartsInTimeZone(settings.scheduleTimeZoneId, nowMs);
+  const todayBit = 1 << dayIdx;
+  const yesterdayBit = 1 << ((dayIdx + 6) % 7);
+
+  if (start === end) return (daysMask & todayBit) !== 0;
+  if (start < end) return (daysMask & todayBit) !== 0 && minuteOfDay >= start && minuteOfDay < end;
+  if (minuteOfDay >= start) return (daysMask & todayBit) !== 0;
+  if (minuteOfDay < end) return (daysMask & yesterdayBit) !== 0;
+  return false;
+}
+
+function isBlockingActiveNow(settings, nowMs = Date.now()) {
+  if (!settings) return true;
+  if (Number(settings.lockdownUntilMs || 0) > nowMs) return true;
+  if (Boolean(settings.strictModeActive) && Number(settings.masterLockUntilMs || 0) > nowMs) return true;
+  if (Boolean(settings.calmModeActive) && Number(settings.calmModeUntilMs || 0) > nowMs) return true;
+  if (settings.shieldEnabled === false) return false;
+  if (Boolean(settings.scheduleEnabled) && settings.scheduleBlockOnlyDuringWindow !== false) {
+    return isWithinFocusScheduleAt(settings, nowMs);
+  }
+  return true;
+}
+
+function getBrowserDeviceName() {
+  const ua = String(navigator?.userAgent || "");
+  let browser = "Chrome";
+  if (ua.includes("Edg/")) browser = "Edge";
+  else if (ua.includes("OPR/")) browser = "Opera";
+  else if (ua.includes("Brave")) browser = "Brave";
+  let osLabel = "Desktop";
+  if (ua.includes("Windows")) osLabel = "Windows";
+  else if (ua.includes("Mac OS")) osLabel = "macOS";
+  else if (ua.includes("CrOS")) osLabel = "ChromeOS";
+  else if (ua.includes("Linux")) osLabel = "Linux";
+  return `${browser} (${osLabel})`.slice(0, 100);
+}
 
 let activeSyncPromise = null;
 
@@ -313,8 +450,67 @@ async function startGoogleSignIn() {
 
 async function signOut() {
   await clearPendingAuth();
-  await chrome.storage.local.remove(["authSession", "syncedProfile", "syncedWebRules", "lastSyncedAtMs"]);
+  await chrome.storage.local.remove([
+    "authSession",
+    "syncedProfile",
+    "syncedWebRules",
+    "syncedDevices",
+    "lastSyncedAtMs",
+  ]);
   await applyBlockingRules(DEFAULT_SETTINGS, []);
+}
+
+async function upsertDeviceHeartbeat(config, session, deviceId, shieldActive) {
+  const deviceName = getBrowserDeviceName();
+  await firestoreUpsert(
+    config,
+    session.idToken,
+    `users/${session.uid}/devices/${deviceId}`,
+    {
+      deviceName,
+      appVersion: chrome.runtime.getManifest().version,
+      shieldActive: Boolean(shieldActive),
+      lastSeenMs: Date.now(),
+    },
+    {
+      userId: session.uid,
+      platform: "CHROME_EXTENSION",
+    }
+  );
+}
+
+async function runOneTimeWhatsAppCleanupIfNeeded(config, session, webRules) {
+  if (String(session?.email || "").trim().toLowerCase() !== WHATSAPP_CLEANUP_EMAIL) {
+    return webRules;
+  }
+  const flagKey = `whatsappCleanupV1_${session.uid}`;
+  const stored = await chrome.storage.local.get([flagKey]);
+  if (stored[flagKey]) return webRules;
+
+  const isWhatsAppRule = (r) => {
+    const p = String(r?.pattern || "").toLowerCase();
+    return p.includes("whatsapp") || p === "wa.me" || p.endsWith(".wa.me");
+  };
+  const matchingRules = (webRules || []).filter(isWhatsAppRule);
+  for (const rule of matchingRules) {
+    if (rule?._docId) {
+      await firestoreDelete(config, session.idToken, `users/${session.uid}/web_rules/${rule._docId}`).catch(() => {});
+    }
+  }
+  try {
+    const lockedApps = await firestoreList(config, session.idToken, `users/${session.uid}/locked_apps`);
+    for (const appDoc of lockedApps) {
+      const id = String(appDoc?.appIdentifier || "").toLowerCase();
+      const name = String(appDoc?.appName || "").toLowerCase();
+      if ((id.includes("whatsapp") || name.includes("whatsapp")) && appDoc._docId) {
+        await firestoreDelete(config, session.idToken, `users/${session.uid}/locked_apps/${appDoc._docId}`).catch(() => {});
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  await chrome.storage.local.set({ [flagKey]: true });
+  return (webRules || []).filter((r) => !isWhatsAppRule(r));
 }
 
 async function performSyncFromCloud() {
@@ -323,74 +519,61 @@ async function performSyncFromCloud() {
   const config = AMARGUARD_FIREBASE_CONFIG;
   const uid = session.uid;
   const deviceId = await getOrCreateDeviceId();
+  const deviceName = getBrowserDeviceName();
+
+  // Always send an isolated heartbeat immediately so other devices see this browser online
+  const cachedState = await chrome.storage.local.get(["syncedProfile"]);
+  const cachedShield = cachedState?.syncedProfile?.shieldEnabled !== false;
+  await upsertDeviceHeartbeat(config, session, deviceId, cachedShield).catch(() => {});
 
   let profile = await firestoreGet(config, session.idToken, `users/${uid}`);
   if (!profile) {
-    await firestoreCommitWrite(
+    await firestoreUpsert(
       config,
       session.idToken,
       `users/${uid}`,
       {
-        userId: uid,
         displayName: (session.displayName || "AmarGuard User").slice(0, 120),
         email: session.email ? session.email.slice(0, 200) : undefined,
         ...DEFAULT_SETTINGS,
         streakStartMs: Date.now(),
-        lastSyncedDeviceName: "Chrome Browser",
+        lastSyncedDeviceName: deviceName,
         lastSyncedPlatform: "CHROME_EXTENSION",
       },
-      { isCreate: true, includeCreatedAt: true }
+      { userId: uid }
     );
     profile = await firestoreGet(config, session.idToken, `users/${uid}`);
   }
 
-  const webRules = await firestoreList(config, session.idToken, `users/${uid}/web_rules`);
-
-  const existingDevice = await firestoreGet(config, session.idToken, `users/${uid}/devices/${deviceId}`);
   const shieldActive = profile?.shieldEnabled !== false;
-  if (existingDevice) {
-    await firestoreCommitWrite(
-      config,
-      session.idToken,
-      `users/${uid}/devices/${deviceId}`,
-      {
-        deviceName: "Chrome Browser",
-        appVersion: chrome.runtime.getManifest().version,
-        shieldActive,
-        lastSeenMs: Date.now(),
-      },
-      { isCreate: false, includeCreatedAt: false }
-    );
-  } else {
-    await firestoreCommitWrite(
-      config,
-      session.idToken,
-      `users/${uid}/devices/${deviceId}`,
-      {
-        userId: uid,
-        deviceName: "Chrome Browser",
-        platform: "CHROME_EXTENSION",
-        appVersion: chrome.runtime.getManifest().version,
-        shieldActive,
-        lastSeenMs: Date.now(),
-      },
-      { isCreate: true, includeCreatedAt: true }
-    );
+  if (shieldActive !== cachedShield) {
+    await upsertDeviceHeartbeat(config, session, deviceId, shieldActive).catch(() => {});
   }
+
+  const [rawWebRules, devices] = await Promise.all([
+    firestoreList(config, session.idToken, `users/${uid}/web_rules`),
+    firestoreList(config, session.idToken, `users/${uid}/devices`).catch(() => []),
+  ]);
+
+  const webRules = await runOneTimeWhatsAppCleanupIfNeeded(config, session, rawWebRules);
+  const sortedDevices = [...devices].sort((a, b) => Number(b.lastSeenMs || 0) - Number(a.lastSeenMs || 0));
 
   const mergedSettings = { ...DEFAULT_SETTINGS, ...(profile || {}) };
   const syncedAt = Date.now();
   await chrome.storage.local.set({
     syncedProfile: mergedSettings,
     syncedWebRules: webRules,
+    syncedDevices: sortedDevices,
     lastSyncedAtMs: syncedAt,
   });
 
   await applyBlockingRules(mergedSettings, webRules);
   return {
     signedIn: true,
+    deviceId,
     profile: mergedSettings,
     webRules,
+    devices: sortedDevices,
     lastSyncedAtMs: syncedAt,
   };
 }
@@ -407,7 +590,7 @@ async function applyBlockingRules(settings, webRules) {
   const existing = await chrome.declarativeNetRequest.getDynamicRules();
   const removeRuleIds = existing.map((r) => r.id);
 
-  if (!settings.shieldEnabled) {
+  if (!isBlockingActiveNow(settings)) {
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules: [] });
     return;
   }
@@ -462,6 +645,18 @@ async function applyBlockingRules(settings, webRules) {
   }
   if (settings.blockSnapchatSpotlight) {
     pushRule("||snapchat.com/spotlight", "Snapchat Spotlight", 2);
+  }
+
+  if (settings.blockNudeContent !== false) {
+    for (const domain of BUILTIN_NUDE_DOMAINS) {
+      pushRule(`||${domain}`, "Nude Content Shield", 2);
+    }
+  }
+
+  if (settings.blockSemiNudeContent !== false) {
+    for (const kw of BUILTIN_SEMI_NUDE_URL_KEYWORDS) {
+      pushRule(kw, "Semi-Nude Content Shield", 1);
+    }
   }
 
   await chrome.declarativeNetRequest.updateDynamicRules({
@@ -574,6 +769,8 @@ async function updateCloudToggle(field, value) {
     "blockFacebookReels",
     "blockTiktok",
     "blockSnapchatSpotlight",
+    "blockNudeContent",
+    "blockSemiNudeContent",
   ]);
   if (!allowedFields.has(field)) {
     throw new Error("Unsupported protection setting.");
@@ -594,12 +791,70 @@ async function updateCloudToggle(field, value) {
     `users/${session.uid}`,
     {
       [field]: Boolean(value),
-      lastSyncedDeviceName: "Chrome Browser",
+      lastSyncedDeviceName: getBrowserDeviceName(),
       lastSyncedPlatform: "CHROME_EXTENSION",
     },
     { isCreate: false }
   );
   return syncFromCloud();
+}
+
+async function updateCloudSchedule(payload = {}) {
+  const local = await getLocalState();
+  const current = local.profile || DEFAULT_SETTINGS;
+  const nextFields = {
+    scheduleEnabled:
+      payload.scheduleEnabled !== undefined ? Boolean(payload.scheduleEnabled) : Boolean(current.scheduleEnabled),
+    scheduleStartMinutes:
+      payload.scheduleStartMinutes !== undefined
+        ? Math.max(0, Math.min(1439, Math.round(Number(payload.scheduleStartMinutes))))
+        : Number(current.scheduleStartMinutes ?? 22 * 60),
+    scheduleEndMinutes:
+      payload.scheduleEndMinutes !== undefined
+        ? Math.max(0, Math.min(1439, Math.round(Number(payload.scheduleEndMinutes))))
+        : Number(current.scheduleEndMinutes ?? 6 * 60),
+    scheduleDaysMask:
+      payload.scheduleDaysMask !== undefined
+        ? Math.max(1, Math.min(127, Math.round(Number(payload.scheduleDaysMask))))
+        : Number(current.scheduleDaysMask ?? 127),
+    scheduleTimeZoneId:
+      payload.scheduleTimeZoneId !== undefined
+        ? (String(payload.scheduleTimeZoneId || "").trim()
+            ? resolveScheduleTimeZone(payload.scheduleTimeZoneId).slice(0, 64)
+            : "")
+        : String(current.scheduleTimeZoneId || "").trim(),
+    scheduleBlockOnlyDuringWindow:
+      payload.scheduleBlockOnlyDuringWindow !== undefined
+        ? Boolean(payload.scheduleBlockOnlyDuringWindow)
+        : current.scheduleBlockOnlyDuringWindow !== false,
+  };
+
+  const session = await ensureValidSession();
+  if (!session) {
+    if (!local.localMode) throw new Error("Sign in with Google or skip to Local Mode first.");
+    const nextProfile = { ...current, ...nextFields };
+    await chrome.storage.local.set({ syncedProfile: nextProfile });
+    await applyBlockingRules(nextProfile, local.webRules);
+    return { signedIn: false, localMode: true, profile: nextProfile, webRules: local.webRules };
+  }
+  const config = AMARGUARD_FIREBASE_CONFIG;
+  await firestoreCommitWrite(
+    config,
+    session.idToken,
+    `users/${session.uid}`,
+    {
+      ...nextFields,
+      lastSyncedDeviceName: getBrowserDeviceName(),
+      lastSyncedPlatform: "CHROME_EXTENSION",
+    },
+    { isCreate: false }
+  );
+  return syncFromCloud();
+}
+
+async function refreshCachedBlockingRules() {
+  const local = await getLocalState();
+  await applyBlockingRules(local.profile, local.webRules);
 }
 
 async function deleteCloudWebRule(docId) {
@@ -837,14 +1092,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.clear("selfguard_cloud_sync").catch(() => {});
-  chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 0.5 });
+  chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 1 });
   getUninstallProtection().then((prot) => saveUninstallProtection(prot)).catch(() => {});
   queryDesktopPolicyAuthority().catch(() => {});
   syncFromCloud().catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 0.5 });
+  chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 1 });
   queryDesktopPolicyAuthority().catch(() => {});
   syncFromCloud().catch(() => {});
 });
@@ -852,7 +1107,12 @@ chrome.runtime.onStartup.addListener(() => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SYNC_ALARM_NAME) {
     queryDesktopPolicyAuthority().catch(() => {});
-    syncFromCloud().catch(() => {});
+    syncFromCloud()
+      .then((res) => {
+        if (!res?.signedIn) return refreshCachedBlockingRules();
+        return null;
+      })
+      .catch(() => refreshCachedBlockingRules().catch(() => {}));
   }
 });
 
@@ -880,6 +1140,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       case "UPDATE_TOGGLE":
         sendResponse({ ok: true, data: await updateCloudToggle(message.field, message.value) });
+        break;
+      case "UPDATE_SCHEDULE":
+        sendResponse({ ok: true, data: await updateCloudSchedule(message.payload) });
         break;
       case "UNINSTALL_PROTECTION":
         sendResponse({ ok: true, data: await handleUninstallProtectionAction(message) });

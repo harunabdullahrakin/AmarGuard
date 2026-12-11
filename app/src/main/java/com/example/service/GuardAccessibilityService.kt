@@ -128,16 +128,8 @@ class GuardAccessibilityService : AccessibilityService() {
     }
 
     private fun hasAnyActiveRules(snapshot: GuardRuntimeSnapshot, now: Long): Boolean {
-        return snapshot.settings.shieldEnabled ||
-            snapshot.settings.lockdownUntilMs > now ||
-            snapshot.pendingChanges.isNotEmpty() ||
-            GuardDecisionEngine.isCalmModeActive(snapshot.settings, now) ||
-            GuardDecisionEngine.isMasterLockActive(snapshot.settings, now) ||
-            GuardDecisionEngine.isWithinFocusSchedule(
-                snapshot.settings,
-                GuardDecisionEngine.currentMinuteOfDay(now)
-            ) ||
-            snapshot.lockedApps.values.any { GuardDecisionEngine.isAppActivelyLocked(it, now) }
+        return GuardDecisionEngine.isBlockingActiveNow(snapshot.settings, now) ||
+            snapshot.pendingChanges.isNotEmpty()
     }
 
     private fun needsNodeTreeInspection(pkg: String, snapshot: GuardRuntimeSnapshot): Boolean {

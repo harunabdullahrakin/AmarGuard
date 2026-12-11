@@ -10,26 +10,39 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,14 +51,18 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.SelfGuardApplication
 import com.example.data.GuardDecisionEngine
+import com.example.data.ParentEmergencyEmailSender
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SelfGuardTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class LockShieldActivity : ComponentActivity() {
 
@@ -67,7 +84,8 @@ class LockShieldActivity : ComponentActivity() {
         })
 
         setContent {
-            val currentSettings = SelfGuardApplication.instance.repository.snapshot.value.settings
+            val snapshot by SelfGuardApplication.instance.repository.snapshot.collectAsStateWithLifecycle()
+            val currentSettings = snapshot.settings
             SelfGuardTheme(
                 darkTheme = currentSettings.darkModePreferred,
                 themeColor = currentSettings.themeColor
@@ -78,7 +96,10 @@ class LockShieldActivity : ComponentActivity() {
                     untilMs = untilMs,
                     isLockdown = isLockdown,
                     onReturnHome = { navigateToHome() },
-                    onLockdownExpired = { finish() }
+                    onLockdownExpired = {
+                        SelfGuardApplication.instance.overlayManager.forceClearAll()
+                        finish()
+                    }
                 )
             }
         }
@@ -110,19 +131,33 @@ private fun LockShieldScreen(
     onReturnHome: () -> Unit,
     onLockdownExpired: () -> Unit
 ) {
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val repository = SelfGuardApplication.instance.repository
+    val snapshot by repository.snapshot.collectAsStateWithLifecycle()
+    val settings = snapshot.settings
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(untilMs, isLockdown) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showEmergencyPanel by remember { mutableStateOf(false) }
+    var isSendingCode by remember { mutableStateOf(false) }
+    var codeInput by remember { mutableStateOf("") }
+    var emergencyStatus by remember { mutableStateOf<String?>(null) }
+    var emergencyError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(untilMs, isLockdown, settings.lockdownUntilMs) {
         while (true) {
             nowMs = System.currentTimeMillis()
-            if (isLockdown && untilMs in 1..nowMs) {
-                SelfGuardApplication.instance.repository.clearExpiredLockdownIfNeeded()
+            if (isLockdown && ((untilMs in 1..nowMs) || settings.lockdownUntilMs <= nowMs)) {
+                repository.clearExpiredLockdownIfNeeded()
                 onLockdownExpired()
                 break
             }
             delay(1000L)
         }
     }
+
+    val effectiveUntil = if (isLockdown && settings.lockdownUntilMs > 0L) settings.lockdownUntilMs else untilMs
+    val hasParentEmail = settings.hasParentEmergencyEmail
+    val hasPendingCode = settings.hasPendingEmergencyCode(nowMs)
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Box(
@@ -144,13 +179,13 @@ private fun LockShieldScreen(
                 Column(
                     modifier = Modifier.padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_selfguard_app_icon),
                         contentDescription = "AmarGuard logo",
                         modifier = Modifier
-                            .size(112.dp)
+                            .size(96.dp)
                             .clip(RoundedCornerShape(24.dp)),
                         contentScale = ContentScale.Crop
                     )
@@ -170,7 +205,7 @@ private fun LockShieldScreen(
                     )
 
                     Text(
-                        text = GuardDecisionEngine.formatRemainingTime(untilMs, nowMs),
+                        text = GuardDecisionEngine.formatRemainingTime(effectiveUntil, nowMs),
                         style = MaterialTheme.typography.headlineMedium.copy(fontFamily = JetBrainsMonoFamily),
                         fontWeight = FontWeight.Bold,
                         color = if (isLockdown) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -189,6 +224,137 @@ private fun LockShieldScreen(
                             )
                         ) {
                             Text("Return to Safe Home")
+                        }
+                    } else if (hasParentEmail) {
+                        if (!showEmergencyPanel) {
+                            OutlinedButton(
+                                onClick = { showEmergencyPanel = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("lockdown_open_emergency_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MarkEmailRead,
+                                    contentDescription = "Parent emergency unlock",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Parent Emergency Unlock")
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Guardian: ${ParentEmergencyEmailSender.maskEmail(settings.parentEmergencyEmail)}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (isSendingCode) return@OutlinedButton
+                                            isSendingCode = true
+                                            emergencyError = null
+                                            emergencyStatus = null
+                                            scope.launch {
+                                                val res = repository.sendParentEmergencyUnlockCode(
+                                                    CloudSyncViewModel.resolveAndroidDeviceName()
+                                                )
+                                                isSendingCode = false
+                                                res.onSuccess { masked ->
+                                                    emergencyStatus = "6-digit code sent to $masked."
+                                                }.onFailure { err ->
+                                                    emergencyError = err.message ?: "Failed to email code."
+                                                }
+                                            }
+                                        },
+                                        enabled = !isSendingCode,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(46.dp)
+                                            .testTag("lockdown_send_emergency_code_button")
+                                    ) {
+                                        if (isSendingCode) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Sending...")
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.Send,
+                                                contentDescription = "Send code",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(if (hasPendingCode) "Resend Code to Parent" else "Email Code to Parent")
+                                        }
+                                    }
+
+                                    if (hasPendingCode || emergencyStatus != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = codeInput,
+                                                onValueChange = { codeInput = it.filter(Char::isDigit).take(6) },
+                                                label = { Text("6-digit code") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("lockdown_emergency_code_input")
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    emergencyError = null
+                                                    scope.launch {
+                                                        val res = repository.verifyParentEmergencyUnlockCode(codeInput)
+                                                        res.onSuccess {
+                                                            codeInput = ""
+                                                            onLockdownExpired()
+                                                        }.onFailure { err ->
+                                                            emergencyError = err.message ?: "Incorrect code."
+                                                        }
+                                                    }
+                                                },
+                                                enabled = codeInput.length == 6,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .height(54.dp)
+                                                    .testTag("lockdown_verify_emergency_code_button")
+                                            ) {
+                                                Text("Unlock")
+                                            }
+                                        }
+                                    }
+
+                                    emergencyStatus?.let { msg ->
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    emergencyError?.let { err ->
+                                        Text(
+                                            text = err,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

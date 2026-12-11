@@ -215,14 +215,25 @@ export async function firestoreGet(config, idToken, docPath) {
 }
 
 export async function firestoreList(config, idToken, collectionPath) {
-  const url = `${firestoreDocumentsBaseUrl(config.projectId, config.databaseId)}/${collectionPath}?pageSize=200`;
-  const res = await fetchWithTimeout(url, {
-    headers: { Authorization: `Bearer ${idToken}` },
-  });
-  if (res.status === 404) return [];
-  const data = await safeJson(res);
-  if (!res.ok) throw new Error(data?.error?.message || `Firestore LIST failed (${res.status})`);
-  return (data.documents || []).map(decodeDocument).filter(Boolean);
+  const baseUrl = `${firestoreDocumentsBaseUrl(config.projectId, config.databaseId)}/${collectionPath}`;
+  const results = [];
+  let pageToken = "";
+  for (let page = 0; page < 10; page++) {
+    const query = pageToken
+      ? `?pageSize=200&pageToken=${encodeURIComponent(pageToken)}`
+      : "?pageSize=200";
+    const res = await fetchWithTimeout(`${baseUrl}${query}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (res.status === 404) return results;
+    const data = await safeJson(res);
+    if (!res.ok) throw new Error(data?.error?.message || `Firestore LIST failed (${res.status})`);
+    const docs = (data.documents || []).map(decodeDocument).filter(Boolean);
+    results.push(...docs);
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return results;
 }
 
 /**
@@ -276,9 +287,48 @@ export async function firestoreCommitWrite(
   });
   const data = await safeJson(res);
   if (!res.ok) {
-    throw new Error(data?.error?.message || `Firestore commit failed (${res.status})`);
+    const err = new Error(data?.error?.message || `Firestore commit failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   return data;
+}
+
+/**
+ * Upsert a Firestore document safely with create->update fallback so immutable
+ * `createdAt` rules never fail on race conditions or stale reads.
+ */
+export async function firestoreUpsert(config, idToken, docPath, updateFields, createOnlyFields = {}) {
+  const existing = await firestoreGet(config, idToken, docPath);
+  if (existing) {
+    return firestoreCommitWrite(config, idToken, docPath, updateFields, {
+      isCreate: false,
+      includeCreatedAt: false,
+    });
+  }
+  try {
+    return await firestoreCommitWrite(
+      config,
+      idToken,
+      docPath,
+      { ...createOnlyFields, ...updateFields },
+      { isCreate: true, includeCreatedAt: true }
+    );
+  } catch (err) {
+    const msg = String(err?.message || "").toUpperCase();
+    if (
+      err?.status === 403 ||
+      err?.status === 409 ||
+      msg.includes("ALREADY_EXISTS") ||
+      msg.includes("PERMISSION_DENIED")
+    ) {
+      return firestoreCommitWrite(config, idToken, docPath, updateFields, {
+        isCreate: false,
+        includeCreatedAt: false,
+      });
+    }
+    throw err;
+  }
 }
 
 export async function firestoreDelete(config, idToken, docPath) {

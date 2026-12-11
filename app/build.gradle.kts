@@ -13,11 +13,29 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val resolvedVersionName = (project.findProperty("AMARGUARD_VERSION_NAME") as? String)
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+      ?: System.getenv("AMARGUARD_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: "1.0.0"
+    val resolvedVersionCode = (project.findProperty("AMARGUARD_VERSION_CODE") as? String)
+      ?.trim()
+      ?.toIntOrNull()
+      ?: System.getenv("AMARGUARD_VERSION_CODE")?.trim()?.toIntOrNull()
+      ?: 1
+    val resolvedGithubRepo = (project.findProperty("AMARGUARD_GITHUB_REPO") as? String)
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+      ?: System.getenv("AMARGUARD_GITHUB_REPO")?.trim()?.takeIf { it.isNotEmpty() }
+      ?: "harunabdullahrakin/selfguard"
+
     applicationId = "com.amarguard.rakinisawsome"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+
+    buildConfigField("String", "GITHUB_REPO", "\"${resolvedGithubRepo.replace("\"", "")}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

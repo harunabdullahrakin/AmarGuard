@@ -27,9 +27,40 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  prepare-version:
+    name: Compute Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.ver.outputs.tag_name }}
+      semver: ${{ steps.ver.outputs.semver }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+
+    steps:
+      - name: Determine unified multi-platform version
+        id: ver
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          SEMVER="${TAG#v}"
+          SEMVER="${SEMVER#V}"
+          if ! [[ "$SEMVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            SEMVER="1.0.${{ github.run_number }}"
+          fi
+          VERSION_CODE=$((10000 + ${{ github.run_number }}))
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Computed release version: tag=${TAG}, semver=${SEMVER}, versionCode=${VERSION_CODE}"
+
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
+    needs: [prepare-version]
 
     steps:
       - name: Checkout repository
@@ -73,14 +104,15 @@ jobs:
               printf "%s" "$GOOGLE_SERVICES_JSON" | tr -d '\r\n ' | base64 --decode > app/google-services.json
             fi
           fi
-          if [ ! -f debug.keystore ] && [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+          rm -f debug.keystore
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf "%s" "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
-          fi
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            echo "Using signing keystore from GitHub Secret DEBUG_KEYSTORE_BASE64."
+          elif [ -f debug.keystore.base64 ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-          fi
-          if [ ! -f debug.keystore ]; then
-            echo "::warning::debug.keystore.base64 was not found in repository or DEBUG_KEYSTORE_BASE64 secret. Generating a temporary keystore — Google Sign-In on Android requires this keystore's SHA-1 to be registered in Firebase Console."
+            echo "Using signing keystore from repository debug.keystore.base64."
+          else
+            echo "::warning::No persistent keystore found (DEBUG_KEYSTORE_BASE64 secret and debug.keystore.base64 are both missing). Generating a temporary keystore — every build will have a different signature and cause 'App not installed as package conflicts with an existing package' on Android updates until DEBUG_KEYSTORE_BASE64 is added to GitHub Secrets."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -92,6 +124,10 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
           ACTIVE_SHA1="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | awk -F'SHA1: ' '/SHA1:/{print $2; exit}')"
+          if [ -z "$ACTIVE_SHA1" ]; then
+            echo "::error::Failed to read SHA-1 from debug.keystore. Check that DEBUG_KEYSTORE_BASE64 is valid base64 with alias 'androiddebugkey' and password 'android'."
+            exit 1
+          fi
           echo "Active Android APK signing SHA-1: ${ACTIVE_SHA1}"
           if [ "$ACTIVE_SHA1" != "07:AC:AC:51:A1:2B:9C:CD:C9:19:1D:26:88:66:86:35:27:6E:0A:A9" ] && [ "$ACTIVE_SHA1" != "1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C" ]; then
             echo "::warning::APK SHA-1 (${ACTIVE_SHA1}) does not match the registered Firebase SHA-1s (07:AC:AC:51:A1:2B:9C:CD:C9:19:1D:26:88:66:86:35:27:6E:0A:A9 or 1F:65:B7:08:23:00:F1:09:5C:96:29:7E:0B:D7:E6:64:81:87:01:5C). Add DEBUG_KEYSTORE_BASE64 to GitHub Secrets."
@@ -106,12 +142,23 @@ jobs:
           AMARGUARD_FIREBASE_ANDROID_APP_ID: ${{ secrets.AMARGUARD_FIREBASE_ANDROID_APP_ID }}
           AMARGUARD_FIREBASE_GCM_SENDER_ID: ${{ secrets.AMARGUARD_FIREBASE_GCM_SENDER_ID }}
           AMARGUARD_FIREBASE_STORAGE_BUCKET: ${{ secrets.AMARGUARD_FIREBASE_STORAGE_BUCKET }}
+          AMARGUARD_RESEND_API_KEY: ${{ secrets.AMARGUARD_RESEND_API_KEY }}
+          AMARGUARD_EMAIL_FROM: ${{ secrets.AMARGUARD_EMAIL_FROM }}
+          AMARGUARD_EMAIL_WEBHOOK_URL: ${{ secrets.AMARGUARD_EMAIL_WEBHOOK_URL }}
+          AMARGUARD_VERSION_NAME: ${{ needs.prepare-version.outputs.semver }}
+          AMARGUARD_VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
+          AMARGUARD_GITHUB_REPO: ${{ github.repository }}
         run: |
+          {
+            [ -n "$AMARGUARD_RESEND_API_KEY" ] && printf "AMARGUARD_RESEND_API_KEY=%s\n" "$AMARGUARD_RESEND_API_KEY"
+            [ -n "$AMARGUARD_EMAIL_FROM" ] && printf "AMARGUARD_EMAIL_FROM=%s\n" "$AMARGUARD_EMAIL_FROM"
+            [ -n "$AMARGUARD_EMAIL_WEBHOOK_URL" ] && printf "AMARGUARD_EMAIL_WEBHOOK_URL=%s\n" "$AMARGUARD_EMAIL_WEBHOOK_URL"
+          } > .env
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
+            ./gradlew :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug -PAMARGUARD_VERSION_NAME="${AMARGUARD_VERSION_NAME}" -PAMARGUARD_VERSION_CODE="${AMARGUARD_VERSION_CODE}" -PAMARGUARD_GITHUB_REPO="${AMARGUARD_GITHUB_REPO}" --no-daemon --no-configuration-cache --stacktrace
           else
-            gradle :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
+            gradle :app:testDebugUnitTest --tests "com.example.GuardDecisionEngineTest" --tests "com.example.VisualContentAnalyzerTest" --tests "com.example.UsageAnalyticsHelperTest" --tests "com.example.AppLockCryptoTest" --tests "com.example.ExampleUnitTest" :app:assembleDebug -PAMARGUARD_VERSION_NAME="${AMARGUARD_VERSION_NAME}" -PAMARGUARD_VERSION_CODE="${AMARGUARD_VERSION_CODE}" -PAMARGUARD_GITHUB_REPO="${AMARGUARD_GITHUB_REPO}" --no-daemon --no-configuration-cache --stacktrace
           fi
 
       - name: Prepare Android APK asset
@@ -129,6 +176,7 @@ jobs:
   build-chrome-extension:
     name: Package Chrome Extension
     runs-on: ubuntu-latest
+    needs: [prepare-version]
 
     steps:
       - name: Checkout repository
@@ -164,9 +212,18 @@ jobs:
             fs.writeFileSync(p, src, "utf8");
           '
 
-      - name: Validate Chrome Extension syntax & manifest
+      - name: Stamp Chrome Extension version & validate syntax
+        env:
+          RELEASE_SEMVER: ${{ needs.prepare-version.outputs.semver }}
         run: |
-          node -e "const m = JSON.parse(require('fs').readFileSync('chrome-extension/manifest.json','utf8')); if (m.manifest_version !== 3) throw new Error('Expected MV3');"
+          node -e '
+            const fs = require("fs");
+            const p = "chrome-extension/manifest.json";
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (m.manifest_version !== 3) throw new Error("Expected MV3");
+            if (process.env.RELEASE_SEMVER) m.version = process.env.RELEASE_SEMVER;
+            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n", "utf8");
+          '
           node --check chrome-extension/config.js
           node --check chrome-extension/firebase-rest.js
           node --check chrome-extension/background.js
@@ -207,6 +264,7 @@ jobs:
   build-desktop:
     name: Build Desktop (${{ matrix.platform }})
     timeout-minutes: 20
+    needs: [prepare-version]
     strategy:
       fail-fast: false
       matrix:
@@ -236,7 +294,7 @@ jobs:
         working-directory: desktop-app
         run: npm install
 
-      - name: Apply custom Firebase config overrides (optional)
+      - name: Apply release version and Firebase config overrides
         working-directory: desktop-app
         shell: bash
         env:
@@ -245,16 +303,30 @@ jobs:
           AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
           AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          AMARGUARD_RESEND_API_KEY: ${{ secrets.AMARGUARD_RESEND_API_KEY }}
+          AMARGUARD_EMAIL_FROM: ${{ secrets.AMARGUARD_EMAIL_FROM }}
+          AMARGUARD_EMAIL_WEBHOOK_URL: ${{ secrets.AMARGUARD_EMAIL_WEBHOOK_URL }}
+          RELEASE_SEMVER: ${{ needs.prepare-version.outputs.semver }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           node -e '
             const fs = require("fs");
+            const pkgPath = "package.json";
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            if (process.env.RELEASE_SEMVER) pkg.version = process.env.RELEASE_SEMVER;
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+
             const p = "config.json";
             const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (process.env.GITHUB_REPOSITORY) cfg.githubRepo = process.env.GITHUB_REPOSITORY.trim();
             if (process.env.AMARGUARD_FIREBASE_PROJECT_ID && process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim()) cfg.projectId = process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim();
             if (process.env.AMARGUARD_FIRESTORE_DATABASE_ID && process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim()) cfg.databaseId = process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim();
             if (process.env.AMARGUARD_FIREBASE_WEB_API_KEY && process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim()) cfg.apiKey = process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim();
             if (process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID && process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim()) cfg.oauthClientId = process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim();
             if (process.env.CWS_EXTENSION_ID && process.env.CWS_EXTENSION_ID.trim()) cfg.chromeExtensionId = process.env.CWS_EXTENSION_ID.trim().toLowerCase();
+            if (process.env.AMARGUARD_RESEND_API_KEY && process.env.AMARGUARD_RESEND_API_KEY.trim()) cfg.resendApiKey = process.env.AMARGUARD_RESEND_API_KEY.trim();
+            if (process.env.AMARGUARD_EMAIL_FROM && process.env.AMARGUARD_EMAIL_FROM.trim()) cfg.emailFrom = process.env.AMARGUARD_EMAIL_FROM.trim();
+            if (process.env.AMARGUARD_EMAIL_WEBHOOK_URL && process.env.AMARGUARD_EMAIL_WEBHOOK_URL.trim()) cfg.emailWebhookUrl = process.env.AMARGUARD_EMAIL_WEBHOOK_URL.trim();
             fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
           '
 
@@ -285,6 +357,7 @@ jobs:
     name: Build Desktop (macos)
     runs-on: macos-15
     timeout-minutes: 25
+    needs: [prepare-version]
 
     steps:
       - name: Checkout repository
@@ -299,7 +372,7 @@ jobs:
         working-directory: desktop-app
         run: npm install
 
-      - name: Apply custom Firebase config overrides (optional)
+      - name: Apply release version and Firebase config overrides
         working-directory: desktop-app
         env:
           AMARGUARD_FIREBASE_PROJECT_ID: ${{ secrets.AMARGUARD_FIREBASE_PROJECT_ID }}
@@ -307,16 +380,30 @@ jobs:
           AMARGUARD_FIREBASE_WEB_API_KEY: ${{ secrets.AMARGUARD_FIREBASE_WEB_API_KEY }}
           AMARGUARD_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID }}
           CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          AMARGUARD_RESEND_API_KEY: ${{ secrets.AMARGUARD_RESEND_API_KEY }}
+          AMARGUARD_EMAIL_FROM: ${{ secrets.AMARGUARD_EMAIL_FROM }}
+          AMARGUARD_EMAIL_WEBHOOK_URL: ${{ secrets.AMARGUARD_EMAIL_WEBHOOK_URL }}
+          RELEASE_SEMVER: ${{ needs.prepare-version.outputs.semver }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           node -e '
             const fs = require("fs");
+            const pkgPath = "package.json";
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            if (process.env.RELEASE_SEMVER) pkg.version = process.env.RELEASE_SEMVER;
+            fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+
             const p = "config.json";
             const cfg = JSON.parse(fs.readFileSync(p, "utf8"));
+            if (process.env.GITHUB_REPOSITORY) cfg.githubRepo = process.env.GITHUB_REPOSITORY.trim();
             if (process.env.AMARGUARD_FIREBASE_PROJECT_ID && process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim()) cfg.projectId = process.env.AMARGUARD_FIREBASE_PROJECT_ID.trim();
             if (process.env.AMARGUARD_FIRESTORE_DATABASE_ID && process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim()) cfg.databaseId = process.env.AMARGUARD_FIRESTORE_DATABASE_ID.trim();
             if (process.env.AMARGUARD_FIREBASE_WEB_API_KEY && process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim()) cfg.apiKey = process.env.AMARGUARD_FIREBASE_WEB_API_KEY.trim();
             if (process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID && process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim()) cfg.oauthClientId = process.env.AMARGUARD_GOOGLE_OAUTH_CLIENT_ID.trim();
             if (process.env.CWS_EXTENSION_ID && process.env.CWS_EXTENSION_ID.trim()) cfg.chromeExtensionId = process.env.CWS_EXTENSION_ID.trim().toLowerCase();
+            if (process.env.AMARGUARD_RESEND_API_KEY && process.env.AMARGUARD_RESEND_API_KEY.trim()) cfg.resendApiKey = process.env.AMARGUARD_RESEND_API_KEY.trim();
+            if (process.env.AMARGUARD_EMAIL_FROM && process.env.AMARGUARD_EMAIL_FROM.trim()) cfg.emailFrom = process.env.AMARGUARD_EMAIL_FROM.trim();
+            if (process.env.AMARGUARD_EMAIL_WEBHOOK_URL && process.env.AMARGUARD_EMAIL_WEBHOOK_URL.trim()) cfg.emailWebhookUrl = process.env.AMARGUARD_EMAIL_WEBHOOK_URL.trim();
             fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
           '
 
@@ -348,9 +435,9 @@ jobs:
   publish-release:
     name: Publish Multi-Platform GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-android, build-chrome-extension, build-desktop]
+    needs: [prepare-version, build-android, build-chrome-extension, build-desktop]
     outputs:
-      tag_name: ${{ steps.tag.outputs.name }}
+      tag_name: ${{ needs.prepare-version.outputs.tag_name }}
 
     steps:
       - name: Download Android APK artifact
@@ -380,33 +467,22 @@ jobs:
       - name: List release assets
         run: ls -lh release-assets
 
-      - name: Determine release tag
-        id: tag
-        run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          elif [[ -n "${{ inputs.release_tag }}" ]]; then
-            echo "name=${{ inputs.release_tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=v1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Publish AmarGuard Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: AmarGuard ${{ steps.tag.outputs.name }}
+          tag_name: ${{ needs.prepare-version.outputs.tag_name }}
+          name: AmarGuard ${{ needs.prepare-version.outputs.tag_name }}
           body: |
-            ## AmarGuard ${{ steps.tag.outputs.name }} — Multi-Platform Downloads
+            ## AmarGuard ${{ needs.prepare-version.outputs.tag_name }} — Multi-Platform Downloads
 
-            Sign in with the same **Google account** across all devices to sync your website blocklists, YouTube Shorts / Reels filters, Calm Mode, and app locks in real time.
+            Sign in with the same **Google account** across all devices to sync your website blocklists, nude & semi-nude shields, YouTube Shorts / Reels filters, Calm Mode, and Parent Emergency Unlock in real time.
 
             ### Downloads
-            - **Android**: `AmarGuard-Android.apk`
-            - **Google Chrome Extension**: `AmarGuard-Chrome-Extension.zip` (ready for Chrome Web Store or `chrome://extensions` → Load unpacked)
-            - **Windows (x64)**: `AmarGuard-Windows-*-x64.exe`
-            - **macOS (Apple Silicon & Intel)**: `AmarGuard-macOS-*.dmg` / `.zip`
-            - **Linux (x64)**: `AmarGuard-Linux-*-x64.AppImage` and `.deb`
+            - **Android**: `AmarGuard-Android.apk` (v${{ needs.prepare-version.outputs.semver }})
+            - **Google Chrome Extension**: `AmarGuard-Chrome-Extension.zip` / `.crx` (v${{ needs.prepare-version.outputs.semver }})
+            - **Windows (x64)**: `AmarGuard-Windows-${{ needs.prepare-version.outputs.semver }}-x64.exe`
+            - **macOS (Apple Silicon & Intel)**: `AmarGuard-macOS-${{ needs.prepare-version.outputs.semver }}-*.dmg` / `.zip`
+            - **Linux (x64)**: `AmarGuard-Linux-${{ needs.prepare-version.outputs.semver }}-x64.AppImage` and `.deb`
           files: release-assets/*
           make_latest: true
         env:

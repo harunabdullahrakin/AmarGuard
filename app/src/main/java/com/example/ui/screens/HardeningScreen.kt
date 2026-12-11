@@ -58,9 +58,11 @@ import com.example.data.GuardSettingsState
 import com.example.data.PendingChangeEntity
 import com.example.ui.GuardUiState
 import com.example.ui.components.DurationPickerDialog
+import com.example.ui.components.ParentEmergencyUnlockCard
 import com.example.ui.components.PendingChangesCard
 import com.example.ui.components.ShieldToggleCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.TimeBasedScheduleCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,6 +74,10 @@ fun HardeningScreen(
     uiState: GuardUiState,
     onUpdateSetting: (settingKey: String, label: String, transform: (GuardSettingsState) -> GuardSettingsState) -> Unit,
     onEngageMasterCommitment: (Long) -> Unit,
+    onSaveParentEmergencyEmail: (email: String, lockImmediately: Boolean) -> Unit,
+    onLockParentEmergencyEmail: () -> Unit,
+    onSendParentEmergencyCode: () -> Unit,
+    onVerifyParentEmergencyCode: (code: String, onCleared: () -> Unit) -> Unit,
     onRequestDeviceAdmin: () -> Unit,
     onConfirmPendingChange: (PendingChangeEntity) -> Unit,
     onCancelPendingChange: (String) -> Unit,
@@ -149,6 +155,19 @@ fun HardeningScreen(
                     }
                 }
             }
+        }
+
+        // Parent Emergency Backup Unlock
+        item {
+            ParentEmergencyUnlockCard(
+                settings = uiState.settings,
+                nowMs = uiState.nowMs,
+                isSendingEmail = uiState.isSendingEmergencyEmail,
+                onSaveParentEmail = onSaveParentEmergencyEmail,
+                onLockParentEmail = onLockParentEmergencyEmail,
+                onSendEmergencyCode = onSendParentEmergencyCode,
+                onVerifyEmergencyCode = onVerifyParentEmergencyCode
+            )
         }
 
         // Setting-Change Cooldown Card (Optional & Non-Bypassable)
@@ -330,96 +349,11 @@ fun HardeningScreen(
         }
 
         item {
-            val scheduleActiveNow = GuardDecisionEngine.isWithinFocusSchedule(
-                uiState.settings,
-                GuardDecisionEngine.currentMinuteOfDay(uiState.nowMs)
+            TimeBasedScheduleCard(
+                settings = uiState.settings,
+                nowMs = uiState.nowMs,
+                onUpdateSchedule = onUpdateSetting
             )
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Schedule,
-                                contentDescription = "Focus schedule",
-                                tint = if (uiState.settings.scheduleEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(text = "Daily Focus Schedule", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = "${GuardDecisionEngine.formatMinuteOfDay(uiState.settings.scheduleStartMinutes)} – ${GuardDecisionEngine.formatMinuteOfDay(uiState.settings.scheduleEndMinutes)}" +
-                                        if (scheduleActiveNow) " • ACTIVE" else "",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                                    color = if (scheduleActiveNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        Switch(
-                            checked = uiState.settings.scheduleEnabled,
-                            onCheckedChange = { enabled ->
-                                onUpdateSetting("scheduleEnabled", "Disable Focus Schedule") {
-                                    it.copy(scheduleEnabled = enabled)
-                                }
-                            },
-                            modifier = Modifier.testTag("toggle_focus_schedule")
-                        )
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = uiState.settings.scheduleStartMinutes == 9 * 60 && uiState.settings.scheduleEndMinutes == 17 * 60,
-                            onClick = {
-                                onUpdateSetting("schedulePreset", "Update Focus Schedule") {
-                                    it.copy(scheduleEnabled = true, scheduleStartMinutes = 9 * 60, scheduleEndMinutes = 17 * 60)
-                                }
-                            },
-                            label = { Text("09:00–17:00") },
-                            modifier = Modifier.testTag("schedule_preset_work")
-                        )
-                        FilterChip(
-                            selected = uiState.settings.scheduleStartMinutes == 22 * 60 && uiState.settings.scheduleEndMinutes == 7 * 60,
-                            onClick = {
-                                onUpdateSetting("schedulePreset", "Update Focus Schedule") {
-                                    it.copy(scheduleEnabled = true, scheduleStartMinutes = 22 * 60, scheduleEndMinutes = 7 * 60)
-                                }
-                            },
-                            label = { Text("22:00–07:00") },
-                            modifier = Modifier.testTag("schedule_preset_sleep")
-                        )
-                        FilterChip(
-                            selected = uiState.settings.scheduleStartMinutes == 7 * 60 && uiState.settings.scheduleEndMinutes == 23 * 60,
-                            onClick = {
-                                onUpdateSetting("schedulePreset", "Update Focus Schedule") {
-                                    it.copy(scheduleEnabled = true, scheduleStartMinutes = 7 * 60, scheduleEndMinutes = 23 * 60)
-                                }
-                            },
-                            label = { Text("07:00–23:00") },
-                            modifier = Modifier.testTag("schedule_preset_allday")
-                        )
-                    }
-                }
-            }
         }
 
         if (!uiState.permissions.deviceAdminEnabled) {

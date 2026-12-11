@@ -37,16 +37,13 @@ class GuardVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopVpn(updatePreference = true)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_RESTART -> {
-                stopVpn(updatePreference = false)
-            }
+        val action = intent?.action
+        if (action == ACTION_STOP) {
+            stopVpn(updatePreference = true)
+            stopSelf()
+            return START_NOT_STICKY
         }
+
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
@@ -56,10 +53,18 @@ class GuardVpnService : VpnService() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), serviceType)
         }.isSuccess
         if (!started) {
+            stopVpn(updatePreference = false)
             stopSelf()
             return START_NOT_STICKY
         }
-        startVpnLoop()
+
+        if (action == ACTION_RESTART) {
+            stopVpn(updatePreference = false)
+        }
+        runCatching { startVpnLoop() }.onFailure {
+            stopVpn(updatePreference = false)
+            stopSelf()
+        }
         return START_STICKY
     }
 
@@ -74,9 +79,15 @@ class GuardVpnService : VpnService() {
 
         // Route explicitly blocked IPv4 addresses into the TUN blackhole
         snapshot.webRules
-            .filter { it.isEnabled && it.ruleType == WebRuleType.IP_ADDRESS && GuardDecisionEngine.isValidIpV4(it.pattern) }
-            .forEach { rule ->
-                runCatching { builder.addRoute(rule.pattern.trim(), 32) }
+            .filter {
+                it.isEnabled &&
+                    it.ruleType == WebRuleType.IP_ADDRESS &&
+                    GuardDecisionEngine.isSafeRoutableIpV4(it.pattern)
+            }
+            .map { it.pattern.trim() }
+            .distinct()
+            .forEach { ip ->
+                runCatching { builder.addRoute(ip, 32) }
             }
 
         runCatching { builder.addDisallowedApplication(packageName) }
@@ -122,7 +133,13 @@ class GuardVpnService : VpnService() {
             val destIp = "${packet[16].toInt() and 0xFF}.${packet[17].toInt() and 0xFF}.${packet[18].toInt() and 0xFF}.${packet[19].toInt() and 0xFF}"
 
             val snapshot = SelfGuardApplication.instance.repository.snapshot.value
-            val matchedIp = GuardDecisionEngine.matchesBlockedIp(destIp, snapshot.webRules)
+            val nowMs = System.currentTimeMillis()
+            val blockingActiveNow = GuardDecisionEngine.isBlockingActiveNow(snapshot.settings, nowMs)
+            val matchedIp = if (blockingActiveNow) {
+                GuardDecisionEngine.matchesBlockedIp(destIp, snapshot.webRules, nowMs)
+            } else {
+                null
+            }
             if (matchedIp != null) {
                 serviceScope.launch {
                     SelfGuardApplication.instance.repository.recordInfractionAndCheckLockdown(
@@ -142,15 +159,29 @@ class GuardVpnService : VpnService() {
                     val dnsLength = length - dnsOffset
                     if (dnsLength > 12) {
                         val queriedDomain = extractDnsQueryName(packet, dnsOffset, dnsLength)
-                        val matchedRule = queriedDomain?.let {
-                            GuardDecisionEngine.matchesBlockedHost(it, snapshot.webRules)
+                        val matchedRule = if (blockingActiveNow) {
+                            queriedDomain?.let {
+                                GuardDecisionEngine.matchesBlockedHost(it, snapshot.webRules, nowMs)
+                            }
+                        } else {
+                            null
                         }
-                        val dnsResponse: ByteArray? = if (matchedRule != null) {
+                        val matchedExplicitAdult = if (blockingActiveNow &&
+                            matchedRule == null &&
+                            snapshot.settings.blockNudeContent &&
+                            queriedDomain != null
+                        ) {
+                            GuardDecisionEngine.matchesExplicitAdultHost(queriedDomain)
+                        } else {
+                            null
+                        }
+                        val dnsResponse: ByteArray? = if (matchedRule != null || matchedExplicitAdult != null) {
+                            val blockReason = matchedRule?.pattern ?: matchedExplicitAdult ?: "explicit content"
                             serviceScope.launch {
                                 SelfGuardApplication.instance.repository.recordInfractionAndCheckLockdown(
                                     eventType = GuardEventType.WEB_BLOCKED,
-                                    title = "Blocked Domain via DNS",
-                                    detail = "Blocked DNS lookup for $queriedDomain (${matchedRule.pattern})"
+                                    title = if (matchedExplicitAdult != null) "Blocked Explicit Site" else "Blocked Domain via DNS",
+                                    detail = "Blocked DNS lookup for $queriedDomain ($blockReason)"
                                 )
                             }
                             buildNxDomainResponse(packet, dnsOffset, dnsLength)

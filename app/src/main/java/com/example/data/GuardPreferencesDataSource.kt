@@ -46,6 +46,9 @@ class GuardPreferencesDataSource(private val context: Context) {
         val SCHEDULE_ENABLED = booleanPreferencesKey("schedule_enabled")
         val SCHEDULE_START_MINUTES = intPreferencesKey("schedule_start_minutes")
         val SCHEDULE_END_MINUTES = intPreferencesKey("schedule_end_minutes")
+        val SCHEDULE_DAYS_MASK = intPreferencesKey("schedule_days_mask")
+        val SCHEDULE_TIMEZONE_ID = stringPreferencesKey("schedule_timezone_id")
+        val SCHEDULE_BLOCK_ONLY_DURING_WINDOW = booleanPreferencesKey("schedule_block_only_during_window")
         val CHALLENGE_LOCK_ENABLED = booleanPreferencesKey("challenge_lock_enabled")
         val SETTING_CHANGE_COOLDOWN_ENABLED = booleanPreferencesKey("setting_change_cooldown_enabled")
         val SETTING_CHANGE_COOLDOWN_MINUTES = intPreferencesKey("setting_change_cooldown_minutes")
@@ -53,6 +56,14 @@ class GuardPreferencesDataSource(private val context: Context) {
         val VISUAL_SHIELD_MODE = stringPreferencesKey("visual_shield_mode")
         val VISUAL_SENSITIVITY = stringPreferencesKey("visual_sensitivity")
         val VISUAL_SCAN_INTERVAL_MS = longPreferencesKey("visual_scan_interval_ms")
+        val BLOCK_SEMI_NUDE_CONTENT = booleanPreferencesKey("block_semi_nude_content")
+        val BLOCK_NUDE_CONTENT = booleanPreferencesKey("block_nude_content")
+        val PARENT_EMERGENCY_EMAIL = stringPreferencesKey("parent_emergency_email")
+        val PARENT_EMERGENCY_EMAIL_LOCKED = booleanPreferencesKey("parent_emergency_email_locked")
+        val EMERGENCY_UNLOCK_CODE_HASH = stringPreferencesKey("emergency_unlock_code_hash")
+        val EMERGENCY_UNLOCK_SALT = stringPreferencesKey("emergency_unlock_salt")
+        val EMERGENCY_UNLOCK_EXPIRES_AT_MS = longPreferencesKey("emergency_unlock_expires_at_ms")
+        val EMERGENCY_UNLOCK_ATTEMPTS = intPreferencesKey("emergency_unlock_attempts")
 
         val STREAK_START_MS = longPreferencesKey("streak_start_ms")
         val BEST_STREAK_DAYS = intPreferencesKey("best_streak_days")
@@ -113,6 +124,9 @@ class GuardPreferencesDataSource(private val context: Context) {
             prefs[Keys.SCHEDULE_ENABLED] = updated.scheduleEnabled
             prefs[Keys.SCHEDULE_START_MINUTES] = updated.scheduleStartMinutes
             prefs[Keys.SCHEDULE_END_MINUTES] = updated.scheduleEndMinutes
+            prefs[Keys.SCHEDULE_DAYS_MASK] = updated.scheduleDaysMask.coerceIn(1, 127)
+            prefs[Keys.SCHEDULE_TIMEZONE_ID] = updated.scheduleTimeZoneId.trim().take(64)
+            prefs[Keys.SCHEDULE_BLOCK_ONLY_DURING_WINDOW] = updated.scheduleBlockOnlyDuringWindow
             prefs[Keys.CHALLENGE_LOCK_ENABLED] = updated.challengeLockEnabled
             prefs[Keys.SETTING_CHANGE_COOLDOWN_ENABLED] = updated.settingChangeCooldownEnabled
             prefs[Keys.SETTING_CHANGE_COOLDOWN_MINUTES] = updated.settingChangeCooldownMinutes
@@ -120,6 +134,14 @@ class GuardPreferencesDataSource(private val context: Context) {
             prefs[Keys.VISUAL_SHIELD_MODE] = updated.visualShieldMode.name
             prefs[Keys.VISUAL_SENSITIVITY] = updated.visualSensitivity.name
             prefs[Keys.VISUAL_SCAN_INTERVAL_MS] = updated.visualScanIntervalMs
+            prefs[Keys.BLOCK_SEMI_NUDE_CONTENT] = updated.blockSemiNudeContent
+            prefs[Keys.BLOCK_NUDE_CONTENT] = updated.blockNudeContent
+            prefs[Keys.PARENT_EMERGENCY_EMAIL] = updated.parentEmergencyEmail
+            prefs[Keys.PARENT_EMERGENCY_EMAIL_LOCKED] = updated.parentEmergencyEmailLocked
+            prefs[Keys.EMERGENCY_UNLOCK_CODE_HASH] = updated.emergencyUnlockCodeHash
+            prefs[Keys.EMERGENCY_UNLOCK_SALT] = updated.emergencyUnlockSalt
+            prefs[Keys.EMERGENCY_UNLOCK_EXPIRES_AT_MS] = updated.emergencyUnlockExpiresAtMs
+            prefs[Keys.EMERGENCY_UNLOCK_ATTEMPTS] = updated.emergencyUnlockAttempts
             prefs[Keys.STREAK_START_MS] = updated.streakStartMs
             prefs[Keys.BEST_STREAK_DAYS] = updated.bestStreakDays
             prefs[Keys.LAST_CHECKIN_DAY_KEY] = updated.lastCheckInDayKey
@@ -177,6 +199,9 @@ class GuardPreferencesDataSource(private val context: Context) {
             scheduleEnabled = prefs[Keys.SCHEDULE_ENABLED] ?: false,
             scheduleStartMinutes = prefs[Keys.SCHEDULE_START_MINUTES] ?: (9 * 60),
             scheduleEndMinutes = prefs[Keys.SCHEDULE_END_MINUTES] ?: (17 * 60),
+            scheduleDaysMask = (prefs[Keys.SCHEDULE_DAYS_MASK] ?: 127).coerceIn(1, 127),
+            scheduleTimeZoneId = prefs[Keys.SCHEDULE_TIMEZONE_ID] ?: "",
+            scheduleBlockOnlyDuringWindow = prefs[Keys.SCHEDULE_BLOCK_ONLY_DURING_WINDOW] ?: true,
             challengeLockEnabled = prefs[Keys.CHALLENGE_LOCK_ENABLED] ?: true,
             settingChangeCooldownEnabled = prefs[Keys.SETTING_CHANGE_COOLDOWN_ENABLED] ?: false,
             settingChangeCooldownMinutes = prefs[Keys.SETTING_CHANGE_COOLDOWN_MINUTES] ?: 15,
@@ -188,6 +213,14 @@ class GuardPreferencesDataSource(private val context: Context) {
                 runCatching { VisualSensitivity.valueOf(it) }.getOrNull()
             } ?: VisualSensitivity.BALANCED,
             visualScanIntervalMs = prefs[Keys.VISUAL_SCAN_INTERVAL_MS] ?: 1000L,
+            blockSemiNudeContent = prefs[Keys.BLOCK_SEMI_NUDE_CONTENT] ?: true,
+            blockNudeContent = prefs[Keys.BLOCK_NUDE_CONTENT] ?: true,
+            parentEmergencyEmail = prefs[Keys.PARENT_EMERGENCY_EMAIL] ?: "",
+            parentEmergencyEmailLocked = prefs[Keys.PARENT_EMERGENCY_EMAIL_LOCKED] ?: false,
+            emergencyUnlockCodeHash = prefs[Keys.EMERGENCY_UNLOCK_CODE_HASH] ?: "",
+            emergencyUnlockSalt = prefs[Keys.EMERGENCY_UNLOCK_SALT] ?: "",
+            emergencyUnlockExpiresAtMs = prefs[Keys.EMERGENCY_UNLOCK_EXPIRES_AT_MS] ?: 0L,
+            emergencyUnlockAttempts = prefs[Keys.EMERGENCY_UNLOCK_ATTEMPTS] ?: 0,
             streakStartMs = prefs[Keys.STREAK_START_MS] ?: 0L,
             bestStreakDays = prefs[Keys.BEST_STREAK_DAYS] ?: 0,
             lastCheckInDayKey = prefs[Keys.LAST_CHECKIN_DAY_KEY] ?: 0,

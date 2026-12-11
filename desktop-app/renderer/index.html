@@ -17,6 +17,7 @@
           </div>
         </div>
         <div class="top-actions">
+          <span id="versionBadge" class="version-chip">v1.0.0</span>
           <span id="shieldPill" class="pill">OFFLINE</span>
           <button id="headerSignInBtn" class="btn primary hidden">Sign in with Google</button>
           <button id="syncNowBtn" class="btn secondary hidden">Sync Now</button>
@@ -24,13 +25,28 @@
         </div>
       </header>
 
+      <div id="updateBanner" class="update-banner hidden">
+        <div class="update-banner-copy">
+          <strong id="updateBannerTitle">New AmarGuard Update Available</strong>
+          <p id="updateBannerSub" class="muted small"></p>
+          <div id="updateProgressWrap" class="progress-wrap hidden">
+            <div id="updateProgressBar" class="progress-bar"></div>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="bannerInstallUpdateBtn" class="btn primary">Allow &amp; Download</button>
+          <button id="bannerOpenReleaseBtn" class="btn secondary">Release Notes</button>
+          <button id="bannerDismissUpdateBtn" class="btn secondary">Later</button>
+        </div>
+      </div>
+
       <div id="globalNotice" class="notice hidden"></div>
 
       <section id="authView" class="auth-card hidden">
         <img src="../assets/icon.png" alt="AmarGuard" class="auth-logo-img" />
         <h2>Sign in with Google</h2>
         <p class="muted auth-copy">
-          Use the same Google account as your AmarGuard Android app and Chrome Extension to sync website blocks, desktop app locks, Shorts/Reels shields, and Calm Mode across Windows, macOS, and Linux.
+          Use the same Google account as your AmarGuard Android app and Chrome Extension to sync website blocks, nude &amp; semi-nude shields, Shorts/Reels filters, Calm Mode, and Parent Emergency Unlock across all devices.
         </p>
         <div class="btn-row auth-actions">
           <button id="signInBtn" class="btn primary full">Sign in with Google</button>
@@ -47,88 +63,438 @@
         <p id="authError" class="error hidden"></p>
       </section>
 
-      <main id="dashboardView" class="grid hidden">
-        <section class="card">
-          <h3>Protection Controls</h3>
-          <p id="accountBanner" class="muted"></p>
-          <label class="toggle"><span>Master Focus Shield</span><input id="tShield" type="checkbox" /></label>
-          <label class="toggle"><span>Block YouTube Shorts</span><input id="tYt" type="checkbox" /></label>
-          <label class="toggle"><span>Block Instagram Reels</span><input id="tIg" type="checkbox" /></label>
-          <label class="toggle"><span>Block Facebook Reels</span><input id="tFb" type="checkbox" /></label>
-          <label class="toggle"><span>Block TikTok</span><input id="tTiktok" type="checkbox" /></label>
-          <p id="hostsStatus" class="muted small"></p>
+      <div id="dashboardView" class="workspace hidden">
+        <nav class="tabbar" role="tablist" aria-label="AmarGuard sections">
+          <button class="tab-btn active" data-tab="shield" role="tab">Shield</button>
+          <button class="tab-btn" data-tab="blocklist" role="tab">Blocklist &amp; Filters</button>
+          <button class="tab-btn" data-tab="calm" role="tab">Calm Mode</button>
+          <button class="tab-btn" data-tab="devices" role="tab">
+            Devices &amp; Sync <span id="tabOnlineBadge" class="mini-badge">0</span>
+          </button>
+          <button class="tab-btn" data-tab="security" role="tab">Security &amp; Updates</button>
+        </nav>
+
+        <!-- TAB 1: SHIELD -->
+        <section class="tab-panel active" data-panel="shield">
+          <div class="grid">
+            <section class="card">
+              <div class="card-head">
+                <h3>Master Protection</h3>
+                <span id="strictStatusPill" class="pill hidden">STRICT LOCKED</span>
+              </div>
+              <p id="accountBanner" class="muted"></p>
+              <label class="toggle">
+                <span>Master Focus Shield</span>
+                <input id="tShield" type="checkbox" />
+              </label>
+              <label class="toggle">
+                <span>Block Nude Content (Adult Domains + Visual)</span>
+                <input id="tNudeHome" type="checkbox" />
+              </label>
+              <label class="toggle">
+                <span>Block Semi-Nude Content</span>
+                <input id="tSemiNudeHome" type="checkbox" />
+              </label>
+              <p id="hostsStatus" class="muted small"></p>
+            </section>
+
+            <section class="card streak-card">
+              <div class="card-head">
+                <h3>Clean Streak &amp; Progress</h3>
+                <span class="pill active" id="streakDaysBadge">Day 1</span>
+              </div>
+              <div class="stat-row">
+                <div class="stat-box">
+                  <div class="stat-val" id="statCurrentStreak">1</div>
+                  <div class="stat-lbl">Current Days</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-val" id="statBestStreak">1</div>
+                  <div class="stat-lbl">Best Days</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-val" id="statTotalBlocks">0</div>
+                  <div class="stat-lbl">Total Blocks</div>
+                </div>
+              </div>
+              <div class="btn-row">
+                <button id="checkInStreakBtn" class="btn primary">Daily Check-In</button>
+                <button id="resetStreakBtn" class="btn secondary">Reset Streak</button>
+              </div>
+            </section>
+
+            <section class="card">
+              <h3>Strict Commitment Lock</h3>
+              <p id="strictLockInfo" class="muted small">
+                Prevents turning off shields, deleting blocklist rules, or unlocking apps until the timer expires (or your parent sends an emergency unlock code).
+              </p>
+              <div class="chip-row">
+                <button class="btn secondary strict-preset" data-mins="60">1 Hour</button>
+                <button class="btn secondary strict-preset" data-mins="360">6 Hours</button>
+                <button class="btn secondary strict-preset" data-mins="1440">24 Hours</button>
+                <button class="btn secondary strict-preset" data-mins="10080">7 Days</button>
+              </div>
+              <p id="strictError" class="error hidden"></p>
+            </section>
+
+            <section class="card">
+              <h3>Warning Auto-Lock &amp; Accountability</h3>
+              <p class="muted small">Synced across Android and Desktop.</p>
+              <div class="two-col">
+                <label>
+                  <span>Warnings Before Lockdown</span>
+                  <select id="warningThresholdSelect" class="select-input">
+                    <option value="1">1 warning</option>
+                    <option value="2">2 warnings</option>
+                    <option value="3">3 warnings</option>
+                    <option value="5">5 warnings</option>
+                    <option value="10">10 warnings</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Lockdown Duration</span>
+                  <select id="lockdownMinsSelect" class="select-input">
+                    <option value="3">3 minutes</option>
+                    <option value="5">5 minutes</option>
+                    <option value="10">10 minutes</option>
+                    <option value="15">15 minutes</option>
+                    <option value="30">30 minutes</option>
+                  </select>
+                </label>
+              </div>
+              <button id="saveWarningBtn" class="btn secondary">Save Warning Policy</button>
+              <hr class="divider" />
+              <div class="inline-form">
+                <input id="partnerNameInput" type="text" placeholder="Accountability partner name" />
+                <input id="partnerContactInput" type="text" placeholder="Email or phone" />
+                <button id="savePartnerBtn" class="btn primary">Save</button>
+              </div>
+              <p id="partnerMsg" class="muted small"></p>
+            </section>
+
+            <section class="card span-2" id="scheduleCard">
+              <div class="card-head">
+                <div>
+                  <h3>Exact Time-Based Block (Timezone-Aware)</h3>
+                  <p class="muted small">
+                    Block websites, Shorts, Reels, and apps only during your exact scheduled window using your chosen timezone.
+                  </p>
+                </div>
+                <span id="scheduleStatusPill" class="pill">OFF</span>
+              </div>
+
+              <div class="two-col">
+                <label class="toggle">
+                  <span>Enable Time-Based Block</span>
+                  <input id="tScheduleEnabled" type="checkbox" />
+                </label>
+                <label class="toggle">
+                  <span>Block Exact Time Window Only (Pause Outside)</span>
+                  <input id="tScheduleOnlyDuring" type="checkbox" />
+                </label>
+              </div>
+
+              <div id="scheduleControlsBox" class="stack">
+                <div class="two-col">
+                  <label>
+                    <span>Start Time (HH:MM)</span>
+                    <input id="scheduleStartInput" type="time" class="time-input" value="22:00" />
+                  </label>
+                  <label>
+                    <span>End Time (HH:MM)</span>
+                    <input id="scheduleEndInput" type="time" class="time-input" value="06:00" />
+                  </label>
+                </div>
+
+                <div class="chip-row">
+                  <button type="button" class="btn secondary sm sched-preset" data-start="1320" data-end="360">Night (22:00–06:00)</button>
+                  <button type="button" class="btn secondary sm sched-preset" data-start="540" data-end="1020">Work (09:00–17:00)</button>
+                  <button type="button" class="btn secondary sm sched-preset" data-start="1080" data-end="1380">Evening (18:00–23:00)</button>
+                  <button type="button" class="btn secondary sm sched-preset" data-start="480" data-end="720">Morning Study (08:00–12:00)</button>
+                </div>
+
+                <div>
+                  <span class="muted small" style="display:block;margin-bottom:6px;">Active Days</span>
+                  <div class="chip-row" id="scheduleDaysRow">
+                    <button type="button" class="day-chip" data-day-bit="1">Sun</button>
+                    <button type="button" class="day-chip" data-day-bit="2">Mon</button>
+                    <button type="button" class="day-chip" data-day-bit="4">Tue</button>
+                    <button type="button" class="day-chip" data-day-bit="8">Wed</button>
+                    <button type="button" class="day-chip" data-day-bit="16">Thu</button>
+                    <button type="button" class="day-chip" data-day-bit="32">Fri</button>
+                    <button type="button" class="day-chip" data-day-bit="64">Sat</button>
+                  </div>
+                </div>
+
+                <div class="two-col">
+                  <label>
+                    <span>Timezone (IANA)</span>
+                    <select id="scheduleTzSelect" class="select-input"></select>
+                  </label>
+                  <div class="stack" style="justify-content:flex-end;">
+                    <div id="scheduleTzLiveInfo" class="info-box small">Detecting timezone…</div>
+                  </div>
+                </div>
+
+                <div class="btn-row wrap">
+                  <button id="saveScheduleBtn" type="button" class="btn primary">Save Time-Based Block</button>
+                  <button id="useDeviceTzBtn" type="button" class="btn secondary">Use Device Timezone</button>
+                </div>
+                <p id="scheduleMsg" class="success hidden"></p>
+                <p id="scheduleError" class="error hidden"></p>
+              </div>
+            </section>
+          </div>
         </section>
 
-        <section class="card">
-          <h3 id="appBlockerTitle">Desktop App Blocker</h3>
-          <p class="muted small">Blocked apps terminate automatically when launched and stay synced with your AmarGuard Android app.</p>
-          <div class="inline-form">
-            <input id="procInput" type="text" placeholder="e.g. steam.exe or discord" />
-            <button id="lockProcBtn" class="btn primary">Lock App</button>
+        <!-- TAB 2: BLOCKLIST & FILTERS -->
+        <section class="tab-panel" data-panel="blocklist">
+          <div class="grid">
+            <section class="card">
+              <h3>Nude &amp; Semi-Nude Content Shield</h3>
+              <p class="muted small">
+                Independently block explicit nude sites/media and suggestive semi-nude content across Windows hosts, Chrome Extension, and Android.
+              </p>
+              <label class="toggle">
+                <span>Block Nude Content</span>
+                <input id="tNude" type="checkbox" />
+              </label>
+              <label class="toggle">
+                <span>Block Semi-Nude Content</span>
+                <input id="tSemiNude" type="checkbox" />
+              </label>
+              <div class="two-col">
+                <label>
+                  <span>Visual Shield Action</span>
+                  <select id="visualModeSelect" class="select-input">
+                    <option value="BLUR_AND_BLOCK">Blur &amp; Block</option>
+                    <option value="BLUR_ONLY">Blur Only</option>
+                    <option value="STRICT_BLOCK">Strict Full Block</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Detection Sensitivity</span>
+                  <select id="visualSensSelect" class="select-input">
+                    <option value="LOW">Low</option>
+                    <option value="BALANCED">Balanced</option>
+                    <option value="HIGH">High</option>
+                  </select>
+                </label>
+              </div>
+              <button id="saveVisualBtn" class="btn secondary">Save Visual Filter Settings</button>
+              <hr class="divider" />
+              <label>
+                <span>DNS Family Protection Profile (Synced to Android VPN)</span>
+                <div class="inline-form">
+                  <select id="dnsProfileSelect" class="select-input" style="flex:1;">
+                    <option value="CLEANBROWSING_FAMILY">CleanBrowsing Family Filter</option>
+                    <option value="CLOUDFLARE_FAMILY">Cloudflare Family (1.1.1.3)</option>
+                    <option value="ADGUARD_FAMILY">AdGuard Family DNS</option>
+                    <option value="CUSTOM_ONLY">Custom Blocklist Only</option>
+                  </select>
+                  <button id="saveDnsBtn" class="btn secondary">Apply</button>
+                </div>
+              </label>
+            </section>
+
+            <section class="card">
+              <h3>Short-Form Video Shields</h3>
+              <p class="muted small">Synced live across Chrome Extension, Android Accessibility, and Desktop.</p>
+              <label class="toggle"><span>Block YouTube Shorts</span><input id="tYt" type="checkbox" /></label>
+              <label class="toggle"><span>Block Instagram Reels</span><input id="tIg" type="checkbox" /></label>
+              <label class="toggle"><span>Block Facebook Reels</span><input id="tFb" type="checkbox" /></label>
+              <label class="toggle"><span>Block TikTok</span><input id="tTiktok" type="checkbox" /></label>
+              <label class="toggle"><span>Block Snapchat Spotlight</span><input id="tSnap" type="checkbox" /></label>
+            </section>
+
+            <section class="card">
+              <h3>Synced Website, IP &amp; Keyword Blocklist</h3>
+              <p class="muted small">Synced across Desktop hosts, Chrome Extension, and Android DNS VPN.</p>
+              <div class="inline-form">
+                <select id="ruleTypeSelect" class="select-input">
+                  <option value="DOMAIN">Domain</option>
+                  <option value="IP_ADDRESS">IP Address</option>
+                  <option value="KEYWORD">Keyword</option>
+                </select>
+                <input id="domainInput" type="text" placeholder="e.g. reddit.com or 1.2.3.4" />
+                <button id="addDomainBtn" class="btn primary">Block</button>
+              </div>
+              <p id="webRuleError" class="error hidden"></p>
+              <ul id="webRulesList" class="item-list"></ul>
+            </section>
+
+            <section class="card">
+              <h3 id="appBlockerTitle">Desktop App Blocker</h3>
+              <p class="muted small">Blocked processes terminate automatically and sync with your Android app.</p>
+              <div class="chip-row" id="appPresetsRow"></div>
+              <div class="inline-form">
+                <input id="procInput" type="text" placeholder="e.g. steam.exe or discord.exe" />
+                <select id="appLockDurationSelect" class="select-input">
+                  <option value="0">Always</option>
+                  <option value="30">30 min</option>
+                  <option value="60">1 hour</option>
+                  <option value="240">4 hours</option>
+                  <option value="1440">24 hours</option>
+                </select>
+                <button id="lockProcBtn" class="btn primary">Lock App</button>
+              </div>
+              <p id="actionError" class="error hidden"></p>
+              <ul id="desktopAppsList" class="item-list"></ul>
+            </section>
           </div>
-          <p id="actionError" class="error hidden"></p>
-          <ul id="desktopAppsList" class="item-list"></ul>
         </section>
 
-        <section class="card">
-          <h3>Synced Website Blocklist</h3>
-          <p class="muted small">Synced across Desktop hosts, Chrome Extension, and Android DNS VPN.</p>
-          <div class="inline-form">
-            <input id="domainInput" type="text" placeholder="e.g. reddit.com" />
-            <button id="addDomainBtn" class="btn primary">Block Site</button>
-          </div>
-          <p id="webRuleError" class="error hidden"></p>
-          <ul id="webRulesList" class="item-list"></ul>
-        </section>
-
-        <section class="card">
-          <h3>Chrome Extension (Organization Admin Lock)</h3>
-          <p class="muted small">
-            Force-installs AmarGuard as an Organization Administrator across Chrome, Edge, and Brave so users cannot uninstall, disable, enable Developer Mode, or modify extension files until the approval timer finishes here.
-          </p>
-          <div class="inline-form" style="margin-bottom: 8px;">
-            <select id="extSourceSelect" class="select-input" style="flex: 1;">
-              <option value="chrome_web_store">Chrome Web Store ID (All Windows / macOS / Linux)</option>
-              <option value="bundled_crx">Bundled Signed CRX3 (Auto-Install Enterprise Package)</option>
-              <option value="custom_url">Custom Enterprise Update XML URL</option>
-            </select>
-            <select id="extCooldownSelect" class="select-input">
-              <option value="15">15 min</option>
-              <option value="60">1 hour</option>
-              <option value="360">6 hours</option>
-              <option value="1440">24 hours</option>
-            </select>
-          </div>
-          <div id="extIdRow" class="inline-form" style="margin-bottom: 8px;">
-            <input id="extIdInput" type="text" placeholder="32-char Chrome Extension ID (from Chrome Web Store or extension popup)" />
-          </div>
-          <div id="extUpdateUrlRow" class="inline-form hidden" style="margin-bottom: 8px;">
-            <input id="extUpdateUrlInput" type="text" placeholder="https://.../amarguard-chrome-updates.xml" />
-          </div>
-          <label class="toggle" style="margin-bottom: 8px;">
-            <span>Block Incognito &amp; Guest Mode bypass</span>
-            <input id="extBlockBypassToggle" type="checkbox" checked />
-          </label>
-          <p id="extLockStatus" class="muted small"></p>
-          <p id="extPolicyStatus" class="muted small"></p>
-          <p id="extSourceHint" class="muted small"></p>
-          <p id="extLockError" class="error hidden"></p>
-          <div class="btn-row">
-            <button id="lockExtBtn" class="btn primary">Install &amp; Lock as Org Admin</button>
-            <button id="requestExtUnlockBtn" class="btn secondary hidden">Request Uninstall</button>
-            <button id="approveExtUninstallBtn" class="btn danger hidden">Approve Uninstall</button>
-            <button id="cancelExtUnlockBtn" class="btn secondary hidden">Cancel Timer</button>
-            <button id="repairExtPolicyBtn" class="btn secondary hidden">Repair Policy</button>
-            <button id="verifyExtPolicyBtn" class="btn secondary hidden">Verify Policy</button>
+        <!-- TAB 3: CALM MODE -->
+        <section class="tab-panel" data-panel="calm">
+          <div class="grid">
+            <section class="card">
+              <div class="card-head">
+                <h3>Calm Mode Focus Session</h3>
+                <span id="calmStatusPill" class="pill">READY</span>
+              </div>
+              <p id="calmTimerDisplay" class="calm-timer">Not Active</p>
+              <p class="muted small">
+                Starts a synced deep-focus Calm Mode session across your phone and desktop. When Prevent Exit is enabled, ending early requires waiting for the timer or a Parent Emergency Unlock code.
+              </p>
+              <label class="toggle">
+                <span>Prevent Early Exit (Anti-Urge Lock)</span>
+                <input id="tCalmPreventExit" type="checkbox" checked />
+              </label>
+              <div class="chip-row">
+                <button class="btn primary calm-start-btn" data-mins="15">Start 15 min</button>
+                <button class="btn primary calm-start-btn" data-mins="30">Start 30 min</button>
+                <button class="btn primary calm-start-btn" data-mins="60">Start 1 hour</button>
+                <button class="btn primary calm-start-btn" data-mins="120">Start 2 hours</button>
+              </div>
+              <button id="stopCalmBtn" class="btn danger hidden">End Calm Mode</button>
+              <p id="calmError" class="error hidden"></p>
+            </section>
           </div>
         </section>
 
-        <section class="card">
-          <h3>Linked Devices</h3>
-          <p class="muted small">All devices signed in to your AmarGuard Google account.</p>
-          <ul id="devicesList" class="item-list"></ul>
+        <!-- TAB 4: DEVICES & SYNC -->
+        <section class="tab-panel" data-panel="devices">
+          <div class="grid">
+            <section class="card">
+              <div class="card-head">
+                <h3>Linked Devices</h3>
+                <span id="devicesCountBadge" class="pill active">0 online • 0 linked</span>
+              </div>
+              <p class="muted small">
+                Every signed-in Android phone, Windows/macOS/Linux desktop, and Chrome browser reports live presence every 15–30 seconds.
+              </p>
+              <ul id="devicesList" class="item-list tall-list"></ul>
+            </section>
+
+            <section class="card">
+              <h3>Cross-Device Activity Log</h3>
+              <p class="muted small">Recent blocks, warnings, lockdowns, and parent emergency unlocks across all devices.</p>
+              <ul id="eventsList" class="item-list tall-list"></ul>
+            </section>
+          </div>
         </section>
-      </main>
+
+        <!-- TAB 5: SECURITY, PARENT UNLOCK & UPDATES -->
+        <section class="tab-panel" data-panel="security">
+          <div class="grid">
+            <section class="card">
+              <div class="card-head">
+                <h3>Parent Emergency Email Unlock</h3>
+                <span id="parentEmailStatusPill" class="pill">NOT SET</span>
+              </div>
+              <p class="muted small">
+                Add your parent's email for urgent lockdown recovery. Once locked, the full email address is hidden so you cannot see or alter it during an urge — only your parent receives the 6-digit one-time code.
+              </p>
+              <div id="parentSetupBox" class="stack">
+                <div class="inline-form">
+                  <input id="parentEmailInput" type="text" placeholder="parent@example.com" />
+                  <button id="saveParentEmailBtn" class="btn primary">Save &amp; Lock</button>
+                </div>
+              </div>
+              <div id="parentActiveBox" class="stack hidden">
+                <div class="info-box">
+                  <div><strong>Protected Parent Email:</strong> <span id="parentEmailMasked"></span></div>
+                  <div id="parentLockStateText" class="muted small"></div>
+                  <div id="parentDeliveryHint" class="muted small"></div>
+                </div>
+                <div class="btn-row">
+                  <button id="sendParentCodeBtn" class="btn primary">Send 6-Digit Code to Parent</button>
+                  <button id="lockParentEmailBtn" class="btn secondary hidden">Lock Against Urges</button>
+                </div>
+                <div id="parentCodeStatus" class="muted small"></div>
+                <div class="inline-form">
+                  <input id="parentCodeInput" type="text" maxlength="6" placeholder="Enter 6-digit code from parent" />
+                  <button id="verifyParentCodeBtn" class="btn danger">Verify &amp; Unlock</button>
+                </div>
+              </div>
+              <p id="parentUnlockError" class="error hidden"></p>
+              <p id="parentUnlockSuccess" class="success hidden"></p>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h3>App Updates (GitHub Releases)</h3>
+                <span id="updateCardPill" class="pill active">UP TO DATE</span>
+              </div>
+              <p id="updateCardStatus" class="muted small">
+                Checks GitHub Releases automatically and downloads + launches the new installer in one click.
+              </p>
+              <div id="updateCardNotes" class="info-box hidden"></div>
+              <div id="updateCardProgressWrap" class="progress-wrap hidden">
+                <div id="updateCardProgressBar" class="progress-bar"></div>
+              </div>
+              <p id="updateCardError" class="error hidden"></p>
+              <div class="btn-row">
+                <button id="checkUpdateBtn" class="btn secondary">Check for Updates</button>
+                <button id="cardInstallUpdateBtn" class="btn primary hidden">Download &amp; Install Update</button>
+                <button id="cardOpenReleaseBtn" class="btn secondary">GitHub Releases</button>
+              </div>
+            </section>
+
+            <section class="card span-2">
+              <h3>Chrome Extension (Organization Admin Lock)</h3>
+              <p class="muted small">
+                Force-installs AmarGuard as an Organization Administrator across Chrome, Edge, and Brave so users cannot uninstall, disable, enable Developer Mode, or modify extension files until the approval timer finishes here.
+              </p>
+              <div class="inline-form" style="margin-bottom: 8px;">
+                <select id="extSourceSelect" class="select-input" style="flex: 1;">
+                  <option value="chrome_web_store">Chrome Web Store ID (All Windows / macOS / Linux)</option>
+                  <option value="bundled_crx">Bundled Signed CRX3 (Auto-Install Enterprise Package)</option>
+                  <option value="custom_url">Custom Enterprise Update XML URL</option>
+                </select>
+                <select id="extCooldownSelect" class="select-input">
+                  <option value="15">15 min</option>
+                  <option value="60">1 hour</option>
+                  <option value="360">6 hours</option>
+                  <option value="1440">24 hours</option>
+                </select>
+              </div>
+              <div id="extIdRow" class="inline-form" style="margin-bottom: 8px;">
+                <input id="extIdInput" type="text" placeholder="32-char Chrome Extension ID (from Chrome Web Store or extension popup)" />
+              </div>
+              <div id="extUpdateUrlRow" class="inline-form hidden" style="margin-bottom: 8px;">
+                <input id="extUpdateUrlInput" type="text" placeholder="https://.../amarguard-chrome-updates.xml" />
+              </div>
+              <label class="toggle" style="margin-bottom: 8px;">
+                <span>Block Incognito &amp; Guest Mode bypass</span>
+                <input id="extBlockBypassToggle" type="checkbox" checked />
+              </label>
+              <p id="extLockStatus" class="muted small"></p>
+              <p id="extPolicyStatus" class="muted small"></p>
+              <p id="extSourceHint" class="muted small"></p>
+              <p id="extLockError" class="error hidden"></p>
+              <div class="btn-row wrap">
+                <button id="lockExtBtn" class="btn primary">Install &amp; Lock as Org Admin</button>
+                <button id="requestExtUnlockBtn" class="btn secondary hidden">Request Uninstall</button>
+                <button id="approveExtUninstallBtn" class="btn danger hidden">Approve Uninstall</button>
+                <button id="cancelExtUnlockBtn" class="btn secondary hidden">Cancel Timer</button>
+                <button id="repairExtPolicyBtn" class="btn secondary hidden">Repair Policy</button>
+                <button id="verifyExtPolicyBtn" class="btn secondary hidden">Verify Policy</button>
+              </div>
+            </section>
+          </div>
+        </section>
+      </div>
     </div>
 
     <script src="app.js"></script>

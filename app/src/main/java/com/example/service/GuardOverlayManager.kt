@@ -103,6 +103,10 @@ class GuardOverlayManager(private val context: Context) {
             isLockdownMode = true
             currentOverlayKey = "LOCKDOWN"
 
+            val hasParentEmail = runCatching {
+                com.example.SelfGuardApplication.instance.repository.snapshot.value.settings.hasParentEmergencyEmail
+            }.getOrDefault(false)
+
             val container = createOverlayLayout(
                 badgeText = "PENALTY LOCKDOWN",
                 badgeColor = Color.parseColor("#EF4444"),
@@ -111,7 +115,19 @@ class GuardOverlayManager(private val context: Context) {
                 warningSummary = "Screen & app access restricted until cooldown ends",
                 lockedUntilMs = lockdownUntilMs,
                 allowDismiss = false,
-                onGoHome = {}
+                onGoHome = {},
+                onEmergencyUnlock = if (hasParentEmail) {
+                    {
+                        isLockdownMode = false
+                        removeCurrentViewInternal()
+                        launchFallbackActivity(
+                            title = title,
+                            subtitle = subtitle,
+                            lockedUntilMs = lockdownUntilMs,
+                            isLockdown = true
+                        )
+                    }
+                } else null
             )
             attachOverlayView(container, title, subtitle, lockdownUntilMs, isLockdown = true)
         }
@@ -270,7 +286,8 @@ class GuardOverlayManager(private val context: Context) {
         warningSummary: String,
         lockedUntilMs: Long,
         allowDismiss: Boolean,
-        onGoHome: () -> Unit
+        onGoHome: () -> Unit,
+        onEmergencyUnlock: (() -> Unit)? = null
     ): View {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
@@ -373,6 +390,21 @@ class GuardOverlayManager(private val context: Context) {
                 setOnClickListener { onGoHome() }
             }
             card.addView(homeBtn)
+        } else if (onEmergencyUnlock != null) {
+            val emergencyBtn = Button(context).apply {
+                text = "Parent Emergency Unlock"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#FFE5D4"))
+                setPadding(dp(20), dp(12), dp(20), dp(12))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#382214"))
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(dp(1), Color.parseColor("#FF964F"))
+                }
+                setOnClickListener { onEmergencyUnlock() }
+            }
+            card.addView(emergencyBtn)
         }
 
         root.addView(

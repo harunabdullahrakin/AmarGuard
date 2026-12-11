@@ -22,6 +22,93 @@ const approveUninstallBtn = document.getElementById("approveUninstallBtn");
 const cancelUninstallBtn = document.getElementById("cancelUninstallBtn");
 const relockUninstallBtn = document.getElementById("relockUninstallBtn");
 const extIdRow = document.getElementById("extIdRow");
+const devicesCard = document.getElementById("devicesCard");
+const devicesSummary = document.getElementById("devicesSummary");
+const devicesList = document.getElementById("devicesList");
+const scheduleBadge = document.getElementById("scheduleBadge");
+const toggleScheduleEnabled = document.getElementById("toggleScheduleEnabled");
+const toggleScheduleOnlyWindow = document.getElementById("toggleScheduleOnlyWindow");
+const schedStartInput = document.getElementById("schedStartInput");
+const schedEndInput = document.getElementById("schedEndInput");
+const saveScheduleBtn = document.getElementById("saveScheduleBtn");
+const scheduleTzMeta = document.getElementById("scheduleTzMeta");
+
+const DEVICE_ONLINE_WINDOW_MS = 180_000;
+const WEEKDAY_SHORT_TO_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+function minutesToTimeInput(mins) {
+  const clamped = Math.max(0, Math.min(1439, Math.round(Number(mins) || 0)));
+  return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
+}
+
+function timeInputToMinutes(val, fallback) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(val || "").trim());
+  if (!match) return fallback;
+  return Math.max(0, Math.min(23, Number(match[1]))) * 60 + Math.max(0, Math.min(59, Number(match[2])));
+}
+
+function evaluatePopupSchedule(profile) {
+  const sysTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  let resolvedTz = sysTz;
+  const candidate = String(profile?.scheduleTimeZoneId || "").trim();
+  if (candidate) {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(new Date());
+      resolvedTz = candidate;
+    } catch {
+      resolvedTz = sysTz;
+    }
+  }
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: resolvedTz,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  let weekday = "Sun";
+  let hour = 0;
+  let minute = 0;
+  for (const p of parts) {
+    if (p.type === "weekday") weekday = p.value;
+    else if (p.type === "hour") hour = Number(p.value) % 24;
+    else if (p.type === "minute") minute = Number(p.value) % 60;
+  }
+  const dayIdx = WEEKDAY_SHORT_TO_INDEX[weekday] ?? now.getDay();
+  const minuteOfDay = hour * 60 + minute;
+  const start = Math.max(0, Math.min(1439, Math.round(Number(profile?.scheduleStartMinutes ?? 22 * 60))));
+  const end = Math.max(0, Math.min(1439, Math.round(Number(profile?.scheduleEndMinutes ?? 6 * 60))));
+  const daysMask = Math.max(1, Math.min(127, Math.round(Number(profile?.scheduleDaysMask ?? 127))));
+  const todayBit = 1 << dayIdx;
+  const yesterdayBit = 1 << ((dayIdx + 6) % 7);
+
+  let inWindow = false;
+  if (profile?.scheduleEnabled) {
+    if (start === end) inWindow = (daysMask & todayBit) !== 0;
+    else if (start < end) inWindow = (daysMask & todayBit) !== 0 && minuteOfDay >= start && minuteOfDay < end;
+    else if (minuteOfDay >= start) inWindow = (daysMask & todayBit) !== 0;
+    else if (minuteOfDay < end) inWindow = (daysMask & yesterdayBit) !== 0;
+  }
+  const pausedOutside =
+    profile?.shieldEnabled !== false &&
+    Boolean(profile?.scheduleEnabled) &&
+    profile?.scheduleBlockOnlyDuringWindow !== false &&
+    !inWindow;
+  const clock = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  return { resolvedTz, clock, inWindow, pausedOutside };
+}
+
+function formatRelativeTime(ms) {
+  const diff = Math.max(0, Date.now() - Number(ms || 0));
+  if (!ms) return "never";
+  if (diff < 60_000) return "just now";
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
 
 function sendMessage(payload) {
   return new Promise((resolve) => {
@@ -40,15 +127,25 @@ function sendMessage(payload) {
 }
 
 async function render() {
-  const { authSession, localMode, syncedProfile, syncedWebRules, lastSyncedAtMs, uninstallProtection } =
-    await chrome.storage.local.get([
-      "authSession",
-      "localMode",
-      "syncedProfile",
-      "syncedWebRules",
-      "lastSyncedAtMs",
-      "uninstallProtection",
-    ]);
+  const {
+    authSession,
+    localMode,
+    deviceId,
+    syncedProfile,
+    syncedWebRules,
+    syncedDevices,
+    lastSyncedAtMs,
+    uninstallProtection,
+  } = await chrome.storage.local.get([
+    "authSession",
+    "localMode",
+    "deviceId",
+    "syncedProfile",
+    "syncedWebRules",
+    "syncedDevices",
+    "lastSyncedAtMs",
+    "uninstallProtection",
+  ]);
 
   const isSignedIn = Boolean(authSession?.uid);
   const isLocalOnly = !isSignedIn && Boolean(localMode);
@@ -68,6 +165,7 @@ async function render() {
   openSignInBtn.classList.toggle("hidden", isSignedIn);
   syncBtn.classList.toggle("hidden", !isSignedIn);
   signOutBtn.classList.toggle("hidden", !isSignedIn);
+  devicesCard.classList.toggle("hidden", !isSignedIn);
 
   document.getElementById("userName").textContent = isSignedIn
     ? (authSession.displayName || "AmarGuard User")
@@ -78,8 +176,17 @@ async function render() {
 
   const profile = syncedProfile || {};
   const shieldOn = profile.shieldEnabled !== false;
-  statusPill.textContent = shieldOn ? "SHIELD ON" : "PAUSED";
-  statusPill.classList.toggle("active", shieldOn);
+  const sched = evaluatePopupSchedule(profile);
+  if (!shieldOn) {
+    statusPill.textContent = "PAUSED";
+    statusPill.classList.remove("active");
+  } else if (sched.pausedOutside) {
+    statusPill.textContent = "SCHED PAUSED";
+    statusPill.classList.remove("active");
+  } else {
+    statusPill.textContent = "SHIELD ON";
+    statusPill.classList.add("active");
+  }
   syncMeta.textContent = isSignedIn
     ? (lastSyncedAtMs
         ? `Synced ${new Date(lastSyncedAtMs).toLocaleTimeString()}`
@@ -87,10 +194,64 @@ async function render() {
     : "Local Mode";
 
   document.getElementById("toggleShield").checked = shieldOn;
+  document.getElementById("toggleNude").checked = profile.blockNudeContent !== false;
+  document.getElementById("toggleSemiNude").checked = profile.blockSemiNudeContent !== false;
   document.getElementById("toggleYtShorts").checked = profile.blockYoutubeShorts !== false;
   document.getElementById("toggleIgReels").checked = profile.blockInstagramReels !== false;
   document.getElementById("toggleFbReels").checked = profile.blockFacebookReels !== false;
   document.getElementById("toggleTiktok").checked = profile.blockTiktok !== false;
+  document.getElementById("toggleSnapchat").checked = Boolean(profile.blockSnapchatSpotlight);
+
+  toggleScheduleEnabled.checked = Boolean(profile.scheduleEnabled);
+  toggleScheduleOnlyWindow.checked = profile.scheduleBlockOnlyDuringWindow !== false;
+  if (document.activeElement !== schedStartInput) {
+    schedStartInput.value = minutesToTimeInput(profile.scheduleStartMinutes ?? 22 * 60);
+  }
+  if (document.activeElement !== schedEndInput) {
+    schedEndInput.value = minutesToTimeInput(profile.scheduleEndMinutes ?? 6 * 60);
+  }
+  if (profile.scheduleEnabled) {
+    scheduleBadge.textContent = sched.inWindow
+      ? "BLOCKING NOW"
+      : profile.scheduleBlockOnlyDuringWindow !== false
+        ? "PAUSED"
+        : "24/7";
+    scheduleBadge.classList.toggle("active", sched.inWindow || profile.scheduleBlockOnlyDuringWindow === false);
+  } else {
+    scheduleBadge.textContent = "OFF";
+    scheduleBadge.classList.remove("active");
+  }
+  scheduleTzMeta.textContent = `Timezone: ${sched.resolvedTz} • Now ${sched.clock}`;
+
+  if (isSignedIn) {
+    const nowMs = Date.now();
+    const devices = Array.isArray(syncedDevices) ? syncedDevices : [];
+    const onlineCount = devices.filter(
+      (d) => d._docId === deviceId || nowMs - Number(d.lastSeenMs || 0) <= DEVICE_ONLINE_WINDOW_MS
+    ).length;
+    devicesSummary.textContent = `${onlineCount} online • ${devices.length} linked`;
+    devicesList.innerHTML = "";
+    if (devices.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "empty-row";
+      empty.textContent = "Click Sync to register this browser.";
+      devicesList.appendChild(empty);
+    } else {
+      for (const dev of devices) {
+        const isCurrent = dev._docId === deviceId;
+        const isOnline = isCurrent || nowMs - Number(dev.lastSeenMs || 0) <= DEVICE_ONLINE_WINDOW_MS;
+        const li = document.createElement("li");
+        const label = document.createElement("span");
+        label.textContent = `${dev.deviceName || dev.platform}${isCurrent ? " (This)" : ""} • ${formatRelativeTime(dev.lastSeenMs)}`;
+        const badge = document.createElement("span");
+        badge.className = `pill ${isOnline ? "active" : ""}`;
+        badge.textContent = isOnline ? "ONLINE" : "OFFLINE";
+        li.appendChild(label);
+        li.appendChild(badge);
+        devicesList.appendChild(li);
+      }
+    }
+  }
 
   const prot = uninstallProtection || {
     enabled: true,
@@ -258,10 +419,13 @@ syncBtn.addEventListener("click", async () => {
 
 const toggleMap = [
   ["toggleShield", "shieldEnabled"],
+  ["toggleNude", "blockNudeContent"],
+  ["toggleSemiNude", "blockSemiNudeContent"],
   ["toggleYtShorts", "blockYoutubeShorts"],
   ["toggleIgReels", "blockInstagramReels"],
   ["toggleFbReels", "blockFacebookReels"],
   ["toggleTiktok", "blockTiktok"],
+  ["toggleSnapchat", "blockSnapchatSpotlight"],
 ];
 
 for (const [id, field] of toggleMap) {
@@ -408,6 +572,30 @@ relockUninstallBtn.addEventListener("click", async () => {
     await render();
   }
 });
+
+async function savePopupSchedule() {
+  saveScheduleBtn.disabled = true;
+  statusMsg.textContent = "Saving time-based block...";
+  try {
+    const res = await sendMessage({
+      type: "UPDATE_SCHEDULE",
+      payload: {
+        scheduleEnabled: toggleScheduleEnabled.checked,
+        scheduleBlockOnlyDuringWindow: toggleScheduleOnlyWindow.checked,
+        scheduleStartMinutes: timeInputToMinutes(schedStartInput.value, 22 * 60),
+        scheduleEndMinutes: timeInputToMinutes(schedEndInput.value, 6 * 60),
+      },
+    });
+    statusMsg.textContent = res?.ok ? "Time-based block synced across devices." : res?.error || "Failed to save schedule.";
+  } finally {
+    saveScheduleBtn.disabled = false;
+    await render();
+  }
+}
+
+toggleScheduleEnabled.addEventListener("change", savePopupSchedule);
+toggleScheduleOnlyWindow.addEventListener("change", savePopupSchedule);
+saveScheduleBtn.addEventListener("click", savePopupSchedule);
 
 render();
 setInterval(() => {
